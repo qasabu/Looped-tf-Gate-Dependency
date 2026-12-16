@@ -28,13 +28,15 @@ Variables are optional; defaults are in brackets. `SEEDS` is the number of seeds
 
 `TASK` and `TASKS` take `all`, one task, or a comma-separated list such as `TASKS=parity,copy`. `STEPS` overrides the number of training steps (100001 in the configs).
 
+`run-gate`, `run-all` and `reproduce` also take `SKIP_DONE=1`: runs that already finished (their folder has a `metrics.json`) are not repeated. Use it to continue a sweep that was interrupted. Without it, a run is always done again and overwrites its folder, which is what you want after changing a gate's code.
+
 One run without make:
 
 ```
 uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--smoke]
 ```
 
-Use `--extra cpu` on a machine without an NVIDIA GPU. A full run takes 100001 steps; start those on a GPU.
+Use `--extra cpu` on a machine without an NVIDIA GPU. A full run takes 100001 steps and several hours on a GPU; see the timings under "Running on the cluster".
 
 ## Where things live
 
@@ -178,18 +180,35 @@ Every time:
 | target | what it does |
 |---|---|
 | `git push` | the cluster only sees pushed commits |
-| `make cluster-run [GATE= TASKS=all SEEDS=1 STEPS= TIME=01:00:00]` | `git pull` on the cluster, then queue one job that runs the chosen configs one after another. Without `GATE` it runs every gate |
+| `make cluster-run [GATE= TASKS=all SEEDS=1 STEPS= SKIP_DONE= TIME=7-00:00:00]` | `git pull` on the cluster, then queue one job that runs the chosen configs one after another. Without `GATE` it runs every gate. It refuses to start while you have unpushed commits |
 | `make cluster-status` | the queue (`squeue`) and the last lines of the newest job log |
 | `make cluster-fetch` | copy the cluster's `results/` into the local `results/` and rebuild the figures |
 
-Example: `make cluster-run GATE=state_only TASKS=parity,copy TIME=04:00:00`.
+Examples:
+
+- `make cluster-run`: the whole sweep, every gate on every task, in one job.
+- `make cluster-run GATE=state_only TASKS=parity,copy`: one gate on two tasks.
+- `make cluster-run SKIP_DONE=1`: continue the sweep after a job was killed or failed. Only the run that was in progress is lost.
+
+How long it takes on one RTX 5060 Ti, measured with the gate `none` (the other gates take up to about 15% longer):
+
+| task | hours per run (100001 steps) |
+|---|---|
+| parity | 1.7 |
+| copy | 2.2 |
+| binary_sum | 2.3 |
+| unique_set | 2.9 |
+| addition | 3.2 |
+| multiplication | 4.7 |
+
+One gate on all six tasks takes about 17 hours; the whole sweep of five gates with one seed takes about 4 days. Training needs up to 5 GiB of GPU memory.
 
 Things to know:
 
 - **GPU:** set `CLUSTER_GPU` to `5060ti` or `2080ti`. The CUDA 13 build does not run on the GTX 1080 Ti, and `make cluster-run` refuses it.
 - **Login nodes** are for setup only. Never train there.
 - **Limits per user:** 1 running job and 2 queued, 1 GPU, 24 GiB RAM. This is why one job runs several configs in a row.
-- **Time:** a job is killed at `TIME` (the cluster's default is 60 minutes). There is no resume: the config that was running is lost and starts from step 0 next time. Split long sweeps with `GATE=` and `TASKS=`.
+- **Time:** a job is killed at `TIME`. The default is 7 days, the cluster's maximum; a job ends as soon as its runs are done. A single run cannot be resumed: if the job is killed, the run in progress is lost. Finished runs are kept, and `SKIP_DONE=1` continues with the rest.
 - **Storage:** the home directory has only 20 GiB, so the repo, the environment and the results live under `/scratch/users/<login>` (100 GiB, not backed up).
 - **Fetch regularly:** access and data are deleted when the course ends. `make cluster-fetch` is the only copy you keep.
 

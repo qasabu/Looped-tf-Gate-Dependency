@@ -8,6 +8,7 @@
 #   TASKS        "all" or a comma-separated list of tasks
 #   SEEDS        number of seeds
 #   STEPS        training steps, or empty for the config's value
+#   SKIP_DONE    non-empty: do not repeat runs that already finished
 #
 # Results go to $CLUSTER_DIR/results, the job log to $CLUSTER_DIR/logs/slurm-<job id>.out.
 set -euo pipefail
@@ -27,6 +28,9 @@ fi
 options="--tasks ${TASKS:-all} --seeds ${SEEDS:-1}"
 if [ -n "${STEPS:-}" ]; then
     options="$options --steps $STEPS"
+fi
+if [ -n "${SKIP_DONE:-}" ]; then
+    options="$options --skip-done"
 fi
 
 if [ -n "${GATE:-}" ]; then

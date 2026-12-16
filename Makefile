@@ -19,6 +19,8 @@ TASK ?=
 TASKS ?= all
 SEEDS ?= 1
 STEPS ?=
+# SKIP_DONE=1 continues an interrupted sweep: runs that already finished are not repeated.
+SKIP_DONE ?=
 
 .PHONY: setup list-gates run-gate run-all reproduce plots smoke \
         cluster-check cluster-setup cluster-run cluster-status cluster-fetch
@@ -32,14 +34,14 @@ list-gates:
 
 # Without GATE a menu asks for the gate, and for the task unless TASK is set.
 run-gate:
-	$(PYTHON) -m looped.cli run-gate $(if $(GATE),--gate $(GATE)) $(if $(TASK),--tasks $(TASK)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS))
+	$(PYTHON) -m looped.cli run-gate $(if $(GATE),--gate $(GATE)) $(if $(TASK),--tasks $(TASK)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(SKIP_DONE),--skip-done)
 
 run-all:
-	$(PYTHON) -m looped.cli run-all --tasks $(TASKS) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS))
+	$(PYTHON) -m looped.cli run-all --tasks $(TASKS) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(SKIP_DONE),--skip-done)
 
 # Gate "none" on all six tasks with exactly the paper's settings.
 reproduce:
-	$(PYTHON) -m looped.cli reproduce --seeds $(SEEDS)
+	$(PYTHON) -m looped.cli reproduce --seeds $(SEEDS) $(if $(SKIP_DONE),--skip-done)
 
 plots:
 	$(PYTHON) -m looped.plots
@@ -54,7 +56,8 @@ smoke:
 # the cluster only through git: push locally, the cluster pulls.
 
 -include cluster/config.env
-TIME ?= 01:00:00
+# Time limit of a cluster job: 7 days, the cluster's maximum. A job ends as soon as its runs are done.
+TIME ?= 7-00:00:00
 CLUSTER_SSH = ssh $(CLUSTER_USER)@$(CLUSTER_HOST)
 # The clone URL of this repo, as https so the cluster needs no GitHub key for a public fork.
 REPO_URL = $(shell git remote get-url origin | sed -E 's|^git@github.com:|https://github.com/|')
@@ -73,11 +76,13 @@ cluster-setup: cluster-check
 		cd $(CLUSTER_DIR) && git pull --ff-only && uv sync --extra cu130'
 
 # Pull the latest code and queue one job that runs the chosen configs one after another.
-# Same variables as run-gate and run-all: GATE (empty = every gate), TASKS, SEEDS, STEPS; plus TIME.
+# Same variables as run-gate and run-all: GATE (empty = every gate), TASKS, SEEDS, STEPS, SKIP_DONE; plus TIME.
 # No CPU or memory request: the cluster assigns both per GPU and rejects a job that sets --cpus-per-task.
 cluster-run: cluster-check
+	@test -z "$$(git log --oneline @{upstream}..HEAD)" \
+		|| { echo "You have commits that are not pushed. The cluster only sees pushed code: run git push first."; exit 1; }
 	$(CLUSTER_SSH) 'set -e; cd $(CLUSTER_DIR) && git pull --ff-only && mkdir -p logs && \
-		CLUSTER_DIR=$(CLUSTER_DIR) GATE=$(GATE) TASKS=$(TASKS) SEEDS=$(SEEDS) STEPS=$(STEPS) \
+		CLUSTER_DIR=$(CLUSTER_DIR) GATE=$(GATE) TASKS=$(TASKS) SEEDS=$(SEEDS) STEPS=$(STEPS) SKIP_DONE=$(SKIP_DONE) \
 		sbatch --account=$(CLUSTER_ACCOUNT) --time=$(TIME) --gpus=$(CLUSTER_GPU):1 \
 			--job-name=looped --output=logs/slurm-%j.out cluster/job.sh'
 

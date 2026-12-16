@@ -4,9 +4,9 @@ The Makefile calls this file. Every menu choice can also be given as an option, 
 agent never needs the menu:
 
     python -m looped.cli list-gates
-    python -m looped.cli run-gate [--gate G] [--tasks all] [--seeds 1] [--steps N] [--smoke]
-    python -m looped.cli run-all  [--tasks all] [--seeds 1] [--steps N] [--smoke]
-    python -m looped.cli reproduce [--seeds 1]
+    python -m looped.cli run-gate [--gate G] [--tasks all] [--seeds 1] [--steps N] [--smoke] [--skip-done]
+    python -m looped.cli run-all  [--tasks all] [--seeds 1] [--steps N] [--smoke] [--skip-done]
+    python -m looped.cli reproduce [--seeds 1] [--skip-done]
     python -m looped.cli env
 """
 
@@ -49,13 +49,19 @@ def choose(what: str, options: list, allow_all: bool) -> list:
         print(f"Please type a number from 1 to {len(options)}.")
 
 
-def run_many(tasks: list, gates: list, n_seeds: int, steps, smoke: bool) -> list:
-    """Every gate x every task x every seed, one after another. Returns the summary rows."""
+def run_many(tasks: list, gates: list, n_seeds: int, steps, smoke: bool, skip_done: bool = False) -> list:
+    """Every gate x every task x every seed, one after another. Returns the summary rows.
+    With skip_done, a run whose folder already has a metrics.json is not repeated; this
+    continues an interrupted sweep."""
     total = len(tasks) * len(gates) * n_seeds
     print(f"{total} run(s): tasks {', '.join(tasks)} | gates {', '.join(gates)} | seeds 0..{n_seeds - 1}")
     for task in tasks:
         for gate in gates:
             for seed in range(n_seeds):
+                finished = (results_root(smoke) / task / gate / f"seed{seed}" / "metrics.json").exists()
+                if skip_done and finished:
+                    print(f"skip {task} / {gate} / seed {seed}: already finished", flush=True)
+                    continue
                 run(task, gate, seed, steps, smoke)
     return plots.plot_summary(results_root(smoke))
 
@@ -78,6 +84,7 @@ def main():
     for name in ("run-gate", "run-all", "reproduce"):
         command = commands.add_parser(name)
         command.add_argument("--seeds", type=int, default=1, help="number of seeds: runs seeds 0 .. N-1")
+        command.add_argument("--skip-done", action="store_true", help="do not repeat runs that already finished")
         if name != "reproduce":  # reproduce always uses exactly the paper's settings
             command.add_argument("--tasks", default=None, help="'all' (the default) or a comma-separated list")
             command.add_argument("--steps", type=int, default=None)
@@ -100,13 +107,14 @@ def main():
             chosen_tasks = parse_names(args.tasks, tasks, "task")
         else:
             chosen_tasks = choose("task", tasks, allow_all=True) if interactive else tasks
-        plots.print_summary(run_many(chosen_tasks, chosen_gates, args.seeds, args.steps, args.smoke))
+        plots.print_summary(run_many(chosen_tasks, chosen_gates, args.seeds, args.steps, args.smoke, args.skip_done))
 
     elif args.command == "run-all":
-        plots.print_summary(run_many(parse_names(args.tasks or "all", tasks, "task"), gates, args.seeds, args.steps, args.smoke))
+        chosen_tasks = parse_names(args.tasks or "all", tasks, "task")
+        plots.print_summary(run_many(chosen_tasks, gates, args.seeds, args.steps, args.smoke, args.skip_done))
 
     elif args.command == "reproduce":
-        rows = run_many(tasks, ["none"], args.seeds, steps=None, smoke=False)
+        rows = run_many(tasks, ["none"], args.seeds, steps=None, smoke=False, skip_done=args.skip_done)
         print("\nReproduction of Fan et al. (gate 'none'), exact-match accuracy at the paper's test length:")
         plots.print_summary([row for row in rows if row["gate"] == "none"], rules=["oracle", "batch_confidence"])
         print(f"Paper's reference for all six tasks: {PAPER_REFERENCE}.")
