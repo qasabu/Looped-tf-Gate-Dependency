@@ -15,9 +15,12 @@ endif
 PYTHON := uv run --extra $(EXTRA) python
 
 GATE ?=
+# Without TASK or TASKS every command runs parity only. Name other tasks to run them
+# (TASKS=copy,addition), or TASKS=all for all six: about 17 GPU hours per gate.
 TASK ?=
-TASKS ?= all
+TASKS ?=
 SEEDS ?= 1
+# STEPS shortens the training. These runs go to results/steps_<STEPS>/, apart from the full runs.
 STEPS ?=
 # SKIP_DONE=1 continues an interrupted sweep: runs that already finished are not repeated.
 SKIP_DONE ?=
@@ -32,16 +35,16 @@ setup:
 list-gates:
 	@$(PYTHON) -m looped.cli list-gates
 
-# Without GATE a menu asks for the gate, and for the task unless TASK is set.
+# Without GATE a menu asks for the gate, and for the task unless TASK is set. TASK=all runs all six.
 run-gate:
 	$(PYTHON) -m looped.cli run-gate $(if $(GATE),--gate $(GATE)) $(if $(TASK),--tasks $(TASK)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(SKIP_DONE),--skip-done)
 
 run-all:
-	$(PYTHON) -m looped.cli run-all --tasks $(TASKS) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(SKIP_DONE),--skip-done)
+	$(PYTHON) -m looped.cli run-all $(if $(TASKS),--tasks $(TASKS)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(SKIP_DONE),--skip-done)
 
-# Gate "none" on all six tasks with exactly the paper's settings.
+# Gate "none" with exactly the paper's settings: on parity, or on all six tasks with TASKS=all.
 reproduce:
-	$(PYTHON) -m looped.cli reproduce --seeds $(SEEDS) $(if $(SKIP_DONE),--skip-done)
+	$(PYTHON) -m looped.cli reproduce $(if $(TASKS),--tasks $(TASKS)) --seeds $(SEEDS) $(if $(SKIP_DONE),--skip-done)
 
 plots:
 	$(PYTHON) -m looped.plots
@@ -77,7 +80,8 @@ cluster-setup: cluster-check
 		cd $(CLUSTER_DIR) && git pull --ff-only && uv sync --extra cu130'
 
 # Pull the latest code and queue one job that runs the chosen configs one after another.
-# Same variables as run-gate and run-all: GATE (empty = every gate), TASKS, SEEDS, STEPS, SKIP_DONE; plus TIME.
+# Same variables as run-gate and run-all: GATE (empty = every gate), TASKS (empty = parity), SEEDS,
+# STEPS, SKIP_DONE; plus TIME.
 # No CPU or memory request: the cluster assigns both per GPU and rejects a job that sets --cpus-per-task.
 cluster-run: cluster-check
 	@test -z "$$(git log --oneline @{upstream}..HEAD)" \

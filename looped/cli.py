@@ -4,10 +4,13 @@ The Makefile calls this file. Every menu choice can also be given as an option, 
 agent never needs the menu:
 
     python -m looped.cli list-gates
-    python -m looped.cli run-gate [--gate G] [--tasks all] [--seeds 1] [--steps N] [--smoke] [--skip-done]
-    python -m looped.cli run-all  [--tasks all] [--seeds 1] [--steps N] [--smoke] [--skip-done]
-    python -m looped.cli reproduce [--seeds 1] [--skip-done]
+    python -m looped.cli run-gate [--gate G] [--tasks parity] [--seeds 1] [--steps N] [--smoke] [--skip-done]
+    python -m looped.cli run-all  [--tasks parity] [--seeds 1] [--steps N] [--smoke] [--skip-done]
+    python -m looped.cli reproduce [--tasks parity] [--seeds 1] [--skip-done]
     python -m looped.cli env
+
+Without --tasks, every command runs parity only. Other tasks must be asked for by name, or
+all six with --tasks all, so that nobody spends GPU hours on them by accident.
 """
 
 import argparse
@@ -21,6 +24,7 @@ from looped.tasks import TASKS
 from looped.train import pick_device
 
 PAPER_REFERENCE = "near 100%"  # Fan et al. report near-perfect accuracy at their test lengths on all six tasks
+DEFAULT_TASK = "parity"         # what runs when no task is given
 
 
 def parse_names(value: str, available: list, what: str) -> list:
@@ -34,16 +38,17 @@ def parse_names(value: str, available: list, what: str) -> list:
     return names
 
 
-def choose(what: str, options: list, allow_all: bool) -> list:
-    """Numbered menu on the terminal. Returns the chosen options as a list."""
+def choose(what: str, options: list, default: str | None = None) -> list:
+    """Numbered menu on the terminal. Returns the chosen option as a list of one. With a
+    default, pressing Enter chooses it."""
     print(f"\nChoose a {what}:")
     for number, option in enumerate(options, start=1):
         print(f"  {number}  {option}")
-    prompt = "Number (Enter = all): " if allow_all else "Number: "
+    prompt = f"Number (Enter = {default}): " if default else "Number: "
     while True:
         answer = input(prompt).strip()
-        if answer == "" and allow_all:
-            return list(options)
+        if answer == "" and default:
+            return [default]
         if answer.isdigit() and 1 <= int(answer) <= len(options):
             return [options[int(answer) - 1]]
         print(f"Please type a number from 1 to {len(options)}.")
@@ -58,12 +63,12 @@ def run_many(tasks: list, gates: list, n_seeds: int, steps, smoke: bool, skip_do
     for task in tasks:
         for gate in gates:
             for seed in range(n_seeds):
-                finished = (results_root(smoke) / task / gate / f"seed{seed}" / "metrics.json").exists()
+                finished = (results_root(smoke, steps) / task / gate / f"seed{seed}" / "metrics.json").exists()
                 if skip_done and finished:
                     print(f"skip {task} / {gate} / seed {seed}: already finished", flush=True)
                     continue
                 run(task, gate, seed, steps, smoke)
-    return plots.plot_summary(results_root(smoke))
+    return plots.plot_summary(results_root(smoke, steps))
 
 
 def print_environment():
@@ -85,8 +90,9 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("--seeds", type=int, default=1, help="number of seeds: runs seeds 0 .. N-1")
         command.add_argument("--skip-done", action="store_true", help="do not repeat runs that already finished")
+        command.add_argument("--tasks", default=None,
+                             help=f"a comma-separated list of tasks, or 'all' (default: {DEFAULT_TASK})")
         if name != "reproduce":  # reproduce always uses exactly the paper's settings
-            command.add_argument("--tasks", default=None, help="'all' (the default) or a comma-separated list")
             command.add_argument("--steps", type=int, default=None)
             command.add_argument("--smoke", action="store_true")
         if name == "run-gate":
@@ -102,22 +108,23 @@ def main():
 
     elif args.command == "run-gate":
         interactive = args.gate is None  # then a menu asks for the gate, and for the task if it is not given
-        chosen_gates = choose("gate", gates, allow_all=False) if interactive else parse_names(args.gate, gates, "gate")
+        chosen_gates = choose("gate", gates) if interactive else parse_names(args.gate, gates, "gate")
         if args.tasks is not None:
             chosen_tasks = parse_names(args.tasks, tasks, "task")
         else:
-            chosen_tasks = choose("task", tasks, allow_all=True) if interactive else tasks
+            chosen_tasks = choose("task", tasks, default=DEFAULT_TASK) if interactive else [DEFAULT_TASK]
         plots.print_summary(run_many(chosen_tasks, chosen_gates, args.seeds, args.steps, args.smoke, args.skip_done))
 
     elif args.command == "run-all":
-        chosen_tasks = parse_names(args.tasks or "all", tasks, "task")
+        chosen_tasks = parse_names(args.tasks or DEFAULT_TASK, tasks, "task")
         plots.print_summary(run_many(chosen_tasks, gates, args.seeds, args.steps, args.smoke, args.skip_done))
 
     elif args.command == "reproduce":
-        rows = run_many(tasks, ["none"], args.seeds, steps=None, smoke=False, skip_done=args.skip_done)
+        chosen_tasks = parse_names(args.tasks or DEFAULT_TASK, tasks, "task")
+        rows = run_many(chosen_tasks, ["none"], args.seeds, steps=None, smoke=False, skip_done=args.skip_done)
         print("\nReproduction of Fan et al. (gate 'none'), exact-match accuracy at the paper's test length:")
         plots.print_summary([row for row in rows if row["gate"] == "none"], rules=["oracle", "batch_confidence"])
-        print(f"Paper's reference for all six tasks: {PAPER_REFERENCE}.")
+        print(f"Paper's reference, the same for all six tasks: {PAPER_REFERENCE}.")
 
 
 if __name__ == "__main__":

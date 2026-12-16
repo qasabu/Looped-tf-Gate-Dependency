@@ -1,7 +1,7 @@
 """All figures. They are rebuilt from the run folders under results/, so `make plots`
 can recreate them at any time.
 
-    results/<task>/compare.png   the gates on one task, six panels
+    results/<task>/compare.png   the gates on one task, seven panels
     results/summary.png          tasks x gates heatmap at the paper's test length
     results/summary.csv          the same for all four stopping rules, mean and std over seeds
 
@@ -9,6 +9,7 @@ Lines are gates. A gate keeps its color in every figure. With several seeds, the
 the mean and the shaded band reaches from the lowest to the highest seed.
 
 A run without a metrics.json has not finished. Only its training loss is drawn.
+Runs shortened with --steps N are in results/steps_N/, which has the same figures.
 """
 
 import argparse
@@ -28,6 +29,12 @@ from matplotlib.patches import Patch  # noqa: E402
 from looped.tasks import TASKS  # noqa: E402
 
 STOPPING_RULES = ["oracle", "batch_confidence", "example_confidence", "converged"]
+# The panels of compare.png that show accuracy by input length: (stopping rule, title).
+LENGTH_PANELS = [
+    ("oracle", "1  Accuracy by input length, oracle stopping"),
+    ("batch_confidence", "2  Same, batch_confidence stopping (one loop per length)"),
+    ("example_confidence", "3  Same, example_confidence stopping (one loop per example)"),
+]
 
 # Colors: a categorical palette checked for color-blind safety, assigned in this fixed order.
 GATE_COLORS = {
@@ -173,12 +180,12 @@ def plot_task(results_root: Path, task: str):
     test_length, max_train = reference["paper_test_length"], reference["max_train_digits"]
     oracle_loops = reference["oracle_loops"][reference["lengths"].index(test_length)]
 
-    # Three columns: accuracy by length (panels 1, 2), loop by loop (3, 4, 5), loss and legend.
+    # Three columns: accuracy by length (panels 1 to 3), loop by loop (4 to 6), loss and legend.
     fig = plt.figure(figsize=(16, 9))
     columns = fig.add_gridspec(1, 3, wspace=0.2, left=0.05, right=0.98, top=0.9, bottom=0.07)
-    left, middle, right = (columns[0, i].subgridspec(rows, 1, hspace=0.28) for i, rows in enumerate([2, 3, 2]))
+    left, middle, right = (columns[0, i].subgridspec(rows, 1, hspace=0.28) for i, rows in enumerate([3, 3, 2]))
     ax_oracle = fig.add_subplot(left[0])
-    ax_confidence = fig.add_subplot(left[1], sharex=ax_oracle)
+    length_axes = [ax_oracle, fig.add_subplot(left[1], sharex=ax_oracle), fig.add_subplot(left[2], sharex=ax_oracle)]
     ax_accuracy = fig.add_subplot(middle[0])
     ax_update = fig.add_subplot(middle[1], sharex=ax_accuracy)
     ax_gate = fig.add_subplot(middle[2], sharex=ax_accuracy)
@@ -189,10 +196,10 @@ def plot_task(results_root: Path, task: str):
         if gate not in runs:
             continue
         seeds = runs[gate]
-        # Panels 1 and 2: accuracy against input length.
-        for ax, rule in [(ax_oracle, "oracle"), (ax_confidence, "example_confidence")]:
+        # Panels 1 to 3: accuracy against input length.
+        for ax, (rule, _) in zip(length_axes, LENGTH_PANELS):
             draw_seeds(ax, seeds[0]["lengths"], [run["accuracy"][rule] for run in seeds], color, linestyle)
-        # Panels 3 to 5: what happens loop by loop at the paper's test length.
+        # Panels 4 to 6: what happens loop by loop at the paper's test length.
         curves = [run["curves"][str(test_length)] for run in seeds if str(test_length) in run["curves"]]
         if curves:
             loops = np.arange(1, len(curves[0]["accuracy"]) + 1)
@@ -201,28 +208,26 @@ def plot_task(results_root: Path, task: str):
             draw_seeds(ax_update, loops[1:], [c["update"][1:] for c in curves], color, linestyle)
             draw_seeds(ax_gate, loops, [c["gate"] for c in curves], color, linestyle)
 
-    for ax, rule in [(ax_oracle, "oracle"), (ax_confidence, "example_confidence")]:
+    for ax, (_, title) in zip(length_axes, LENGTH_PANELS):
         ax.axvspan(1, max_train, color=TRAIN_BAND, zorder=0)
         ax.axvline(test_length, color=INK_SECONDARY, linestyle="--", linewidth=1)
         ax.set_ylim(-0.03, 1.03)
         ax.set_xlim(reference["lengths"][0], reference["lengths"][-1])
-    style_axis(ax_oracle, "1  Accuracy by input length, oracle stopping", ylabel="exact-match accuracy")
-    style_axis(ax_confidence, "2  Same with example_confidence stopping (no oracle)",
-               xlabel="input length", ylabel="exact-match accuracy")
+        style_axis(ax, title, xlabel="input length" if ax is length_axes[-1] else None, ylabel="exact-match accuracy")
 
     for ax in (ax_accuracy, ax_update, ax_gate):
         ax.axvline(oracle_loops, color=INK_SECONDARY, linestyle=":", linewidth=1.2)
     ax_accuracy.set_ylim(-0.03, 1.03)
     ax_gate.set_ylim(-0.03, 1.03)
     ax_update.set_yscale("log")
-    style_axis(ax_accuracy, f"3  Accuracy after each loop, input length {test_length}", ylabel="accuracy")
-    style_axis(ax_update, "4  Relative update size |h_new - h| / |h| after each loop", ylabel="update")
-    style_axis(ax_gate, "5  Mean gate value in each loop", xlabel="loop", ylabel="gate z")
-    for ax in (ax_oracle, ax_accuracy, ax_update):  # the panel below shows the shared x-axis
+    style_axis(ax_accuracy, f"4  Accuracy after each loop, input length {test_length}", ylabel="accuracy")
+    style_axis(ax_update, "5  Relative update size |h_new - h| / |h| after each loop", ylabel="update")
+    style_axis(ax_gate, "6  Mean gate value in each loop", xlabel="loop", ylabel="gate z")
+    for ax in (*length_axes[:-1], ax_accuracy, ax_update):  # the panel below shows the shared x-axis
         ax.tick_params(labelbottom=False)
     fig.align_ylabels([ax_accuracy, ax_update, ax_gate])
 
-    draw_loss(ax_loss, runs, unfinished, styles, "6  Training loss")
+    draw_loss(ax_loss, runs, unfinished, styles, "7  Training loss")
 
     # One legend for the whole figure, in the free cell at the bottom right.
     ax_legend.axis("off")
@@ -233,7 +238,7 @@ def plot_task(results_root: Path, task: str):
                label=f"T(n) = {oracle_loops}: the loop where oracle stopping reads"),
     ]
     if unfinished:
-        handles.append(Line2D([], [], color=INK_SECONDARY, linewidth=1, label="thin line in panel 6: an unfinished run"))
+        handles.append(Line2D([], [], color=INK_SECONDARY, linewidth=1, label="thin line in panel 7: an unfinished run"))
     ax_legend.legend(handles=handles, loc="upper left", frameon=False, fontsize=10, labelcolor=INK,
                      title="Gates (line = mean over seeds, band = min to max)", title_fontsize=10,
                      alignment="left")
@@ -338,4 +343,7 @@ def plot_all(results_root: Path) -> list:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Rebuild all figures from the run folders.")
     parser.add_argument("--root", default="results", help="results folder (default: results)")
-    print_summary(plot_all(Path(parser.parse_args().root)))
+    root = Path(parser.parse_args().root)
+    for folder in [root, *sorted(root.glob("steps_*"))]:  # the full runs, then each set of shortened runs
+        print(f"\n{folder}/")
+        print_summary(plot_all(folder))

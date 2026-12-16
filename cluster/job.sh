@@ -5,7 +5,7 @@
 #
 #   CLUSTER_DIR  the repo on the cluster's scratch disk
 #   GATE         a gate name, or empty for every gate
-#   TASKS        "all" or a comma-separated list of tasks
+#   TASKS        a comma-separated list of tasks, "all", or empty for parity only
 #   SEEDS        number of seeds
 #   STEPS        training steps, or empty for the config's value
 #   SKIP_DONE    non-empty: do not repeat runs that already finished
@@ -25,7 +25,10 @@ if [ -z "${WANDB_API_KEY:-}" ] && ! grep -qs "api.wandb.ai" "$HOME/.netrc"; then
     export WANDB_MODE="${WANDB_MODE:-offline}"
 fi
 
-options="--tasks ${TASKS:-all} --seeds ${SEEDS:-1}"
+options="--seeds ${SEEDS:-1}"
+if [ -n "${TASKS:-}" ]; then
+    options="$options --tasks $TASKS"
+fi
 if [ -n "${STEPS:-}" ]; then
     options="$options --steps $STEPS"
 fi
