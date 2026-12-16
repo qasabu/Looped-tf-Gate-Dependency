@@ -1,0 +1,23 @@
+# Binary multiplication; lengths refer to the second operand. Settings from Fan et al. (src/conf/multi.yaml in the tag fan-original).
+task: multiplication
+
+model:
+  d_model: 256
+  n_layer: 4
+  n_head: 8
+
+train:
+  steps: 100001             # as in the original config
+  batch_size: 64
+  lr: 1.0e-4
+  max_digits: 11            # the curriculum grows from 1 digit to this
+  curriculum_interval: 500   # steps between two curriculum increases
+  ema: false                # the paper reports that EMA helps on parity and binary_sum
+
+eval:
+  lengths: [1, 24]          # evaluate every length in this range
+  paper_test_length: 15
+  n_samples: 500
+  batch_size: 128
+  loop_factor: 2.0          # run this many times the loops the task assigns
+  converge_eps: 1.0e-3      # threshold of the "converged" stopping rule

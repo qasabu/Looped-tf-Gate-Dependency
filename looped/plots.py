@@ -1,0 +1,273 @@
+"""All figures. They are rebuilt from the run folders under results/, so `make plots`
+can recreate them at any time.
+
+    results/<task>/compare.png   the gates on one task, six panels
+    results/summary.png          tasks x gates heatmap at the paper's test length
+    results/summary.csv          the same for all four stopping rules, mean and std over seeds
+
+Lines are gates. A gate keeps its color in every figure. With several seeds, the line is
+the mean and the shaded band reaches from the lowest to the highest seed.
+"""
+
+import argparse
+import csv
+import json
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")  # write files, never open a window
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
+from matplotlib.patches import Patch  # noqa: E402
+
+from looped.tasks import TASKS  # noqa: E402
+
+STOPPING_RULES = ["oracle", "batch_confidence", "example_confidence", "converged"]
+
+# Colors: a categorical palette checked for color-blind safety, assigned in this fixed order.
+GATE_COLORS = {
+    "none": "#257de0",         # blue
+    "input_only": "#f47230",   # orange
+    "step_only": "#00b894",    # aqua
+    "state_only": "#f2a600",   # yellow
+    "state_input": "#ee7fac",  # magenta
+}
+EXTRA_COLORS = ["#008a17", "#6a4ce2", "#ec4647"]  # green, violet, red: for gates added later
+INK, INK_SECONDARY, GRID, AXIS, TRAIN_BAND = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#efefef"
+HEATMAP = LinearSegmentedColormap.from_list("blue", ["#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e"])
+
+
+# ---------------------------------------------------------------- reading the run folders
+
+def load_runs(task_dir: Path) -> dict:
+    """{gate: [run, ...]} for all finished runs of one task. A run is its metrics.json plus
+    the training log as run["train_steps"] and run["train_loss"]."""
+    runs = {}
+    for metrics_file in sorted(task_dir.glob("*/seed*/metrics.json")):
+        run = json.loads(metrics_file.read_text())
+        log = np.loadtxt(metrics_file.parent / "train_log.csv", delimiter=",", skiprows=1, ndmin=2)
+        run["train_steps"], run["train_loss"] = log[:, 0], log[:, 1]
+        runs.setdefault(metrics_file.parent.parent.name, []).append(run)
+    return runs
+
+
+def gate_styles(results_root: Path) -> dict:
+    """{gate: (color, linestyle)} for every gate that has results, in plotting order.
+    The initial gates have fixed colors; other gates take the extra colors by sorted name."""
+    found = {path.parent.parent.name for path in results_root.glob("*/*/seed*/metrics.json")}
+    styles = {gate: (color, "-") for gate, color in GATE_COLORS.items() if gate in found}
+    for i, gate in enumerate(sorted(found - set(GATE_COLORS))):
+        # After the extra colors are used up, they repeat with a dashed line.
+        styles[gate] = (EXTRA_COLORS[i % len(EXTRA_COLORS)], "-" if i < len(EXTRA_COLORS) else "--")
+    return styles
+
+
+def accuracy_at_test_length(run: dict, rule: str) -> float:
+    return run["accuracy"][rule][run["lengths"].index(run["paper_test_length"])]
+
+
+# ---------------------------------------------------------------- drawing helpers
+
+def draw_seeds(ax, x, curves, color, linestyle):
+    """One line per gate: the mean over seeds, with a min-max band if there are several seeds."""
+    n = min(len(curve) for curve in curves)  # seeds may differ in length if they ran with other settings
+    y = np.array([curve[:n] for curve in curves], dtype=float)
+    x = np.asarray(x[:n], dtype=float)
+    ax.plot(x, y.mean(axis=0), color=color, linestyle=linestyle, linewidth=2, marker="o" if n == 1 else None)
+    if len(curves) > 1:
+        ax.fill_between(x, y.min(axis=0), y.max(axis=0), color=color, alpha=0.18, linewidth=0)
+
+
+def style_axis(ax, title, xlabel=None, ylabel=None):
+    ax.set_title(title, loc="left", fontsize=10.5, color=INK)
+    ax.set_xlabel(xlabel, fontsize=9.5, color=INK_SECONDARY)
+    ax.set_ylabel(ylabel, fontsize=9.5, color=INK_SECONDARY)
+    ax.grid(True, color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    ax.tick_params(which="both", colors=INK_SECONDARY, labelsize=8.5)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_color(AXIS)
+
+
+# ---------------------------------------------------------------- one figure per task
+
+def plot_task(results_root: Path, task: str):
+    """Write results/<task>/compare.png from all runs of the task. Returns its path, or None
+    if the task has no finished run."""
+    runs = load_runs(results_root / task)
+    if not runs:
+        return None
+    styles = gate_styles(results_root)
+    reference = next(iter(runs.values()))[0]
+    test_length, max_train = reference["paper_test_length"], reference["max_train_digits"]
+    oracle_loops = reference["oracle_loops"][reference["lengths"].index(test_length)]
+
+    # Three columns: accuracy by length (panels 1, 2), loop by loop (3, 4, 5), loss and legend.
+    fig = plt.figure(figsize=(16, 9))
+    columns = fig.add_gridspec(1, 3, wspace=0.2, left=0.05, right=0.98, top=0.9, bottom=0.07)
+    left, middle, right = (columns[0, i].subgridspec(rows, 1, hspace=0.28) for i, rows in enumerate([2, 3, 2]))
+    ax_oracle = fig.add_subplot(left[0])
+    ax_confidence = fig.add_subplot(left[1], sharex=ax_oracle)
+    ax_accuracy = fig.add_subplot(middle[0])
+    ax_update = fig.add_subplot(middle[1], sharex=ax_accuracy)
+    ax_gate = fig.add_subplot(middle[2], sharex=ax_accuracy)
+    ax_loss = fig.add_subplot(right[0])
+    ax_legend = fig.add_subplot(right[1])
+
+    for gate, (color, linestyle) in styles.items():
+        if gate not in runs:
+            continue
+        seeds = runs[gate]
+        # Panels 1 and 2: accuracy against input length.
+        for ax, rule in [(ax_oracle, "oracle"), (ax_confidence, "example_confidence")]:
+            draw_seeds(ax, seeds[0]["lengths"], [run["accuracy"][rule] for run in seeds], color, linestyle)
+        # Panels 3 to 5: what happens loop by loop at the paper's test length.
+        curves = [run["curves"][str(test_length)] for run in seeds if str(test_length) in run["curves"]]
+        if curves:
+            loops = np.arange(1, len(curves[0]["accuracy"]) + 1)
+            draw_seeds(ax_accuracy, loops, [c["accuracy"] for c in curves], color, linestyle)
+            # The update of loop 1 is undefined (the state starts at zero), so it starts at loop 2.
+            draw_seeds(ax_update, loops[1:], [c["update"][1:] for c in curves], color, linestyle)
+            draw_seeds(ax_gate, loops, [c["gate"] for c in curves], color, linestyle)
+        # Panel 6: training loss.
+        draw_seeds(ax_loss, seeds[0]["train_steps"], [run["train_loss"] for run in seeds], color, linestyle)
+
+    for ax, rule in [(ax_oracle, "oracle"), (ax_confidence, "example_confidence")]:
+        ax.axvspan(1, max_train, color=TRAIN_BAND, zorder=0)
+        ax.axvline(test_length, color=INK_SECONDARY, linestyle="--", linewidth=1)
+        ax.set_ylim(-0.03, 1.03)
+        ax.set_xlim(reference["lengths"][0], reference["lengths"][-1])
+    style_axis(ax_oracle, "1  Accuracy by input length, oracle stopping", ylabel="exact-match accuracy")
+    style_axis(ax_confidence, "2  Same with example_confidence stopping (no oracle)",
+               xlabel="input length", ylabel="exact-match accuracy")
+
+    for ax in (ax_accuracy, ax_update, ax_gate):
+        ax.axvline(oracle_loops, color=INK_SECONDARY, linestyle=":", linewidth=1.2)
+    ax_accuracy.set_ylim(-0.03, 1.03)
+    ax_gate.set_ylim(-0.03, 1.03)
+    ax_update.set_yscale("log")
+    style_axis(ax_accuracy, f"3  Accuracy after each loop, input length {test_length}", ylabel="accuracy")
+    style_axis(ax_update, "4  Relative update size |h_new - h| / |h| after each loop", ylabel="update")
+    style_axis(ax_gate, "5  Mean gate value in each loop", xlabel="loop", ylabel="gate z")
+    for ax in (ax_oracle, ax_accuracy, ax_update):  # the panel below shows the shared x-axis
+        ax.tick_params(labelbottom=False)
+    fig.align_ylabels([ax_accuracy, ax_update, ax_gate])
+
+    ax_loss.set_yscale("log")
+    style_axis(ax_loss, "6  Training loss", xlabel="training step", ylabel="loss")
+
+    # One legend for the whole figure, in the free cell at the bottom right.
+    ax_legend.axis("off")
+    handles = [Line2D([], [], color=color, linestyle=linestyle, linewidth=2,
+                      label=f"{gate}  ({len(runs[gate])} seed{'s' if len(runs[gate]) > 1 else ''})")
+               for gate, (color, linestyle) in styles.items() if gate in runs]
+    handles += [
+        Patch(color=TRAIN_BAND, label=f"training lengths (1 to {max_train})"),
+        Line2D([], [], color=INK_SECONDARY, linestyle="--", linewidth=1, label=f"paper's test length ({test_length})"),
+        Line2D([], [], color=INK_SECONDARY, linestyle=":", linewidth=1.2,
+               label=f"T(n) = {oracle_loops}: the loop where oracle stopping reads"),
+    ]
+    ax_legend.legend(handles=handles, loc="upper left", frameon=False, fontsize=10, labelcolor=INK,
+                     title="Gates (line = mean over seeds, band = min to max)", title_fontsize=10,
+                     alignment="left")
+
+    fig.suptitle(f"{task}: gates compared", x=0.05, ha="left", fontsize=14, color=INK)
+    path = results_root / task / "compare.png"
+    fig.savefig(path, dpi=130, facecolor="white")
+    plt.close(fig)
+    return path
+
+
+# ---------------------------------------------------------------- summary over all tasks
+
+def summary_rows(results_root: Path) -> list:
+    """One row per task and gate: accuracy at the paper's test length under every stopping rule,
+    mean and std over seeds."""
+    rows = []
+    for task in TASKS:
+        runs = load_runs(results_root / task)
+        for gate in gate_styles(results_root):
+            if gate not in runs:
+                continue
+            seeds = runs[gate]
+            row = {"task": task, "gate": gate, "n_seeds": len(seeds), "test_length": seeds[0]["paper_test_length"]}
+            for rule in STOPPING_RULES:
+                values = [accuracy_at_test_length(run, rule) for run in seeds]
+                row[f"{rule}_mean"], row[f"{rule}_std"] = float(np.mean(values)), float(np.std(values))
+            rows.append(row)
+    return rows
+
+
+def plot_summary(results_root: Path):
+    """Write results/summary.csv and results/summary.png. Returns the rows of the csv."""
+    rows = summary_rows(results_root)
+    if not rows:
+        return rows
+    with open(results_root / "summary.csv", "w", newline="") as csv_file:
+        writer = csv.DictWriter(csv_file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: f"{v:.4f}" if isinstance(v, float) else v for k, v in row.items()})
+
+    tasks = [task for task in TASKS if any(row["task"] == task for row in rows)]
+    gates = list(gate_styles(results_root))
+    cell = {(row["task"], row["gate"]): row["example_confidence_mean"] for row in rows}
+    values = np.array([[cell.get((task, gate), np.nan) for gate in gates] for task in tasks])
+
+    fig, ax = plt.subplots(figsize=(2.2 + 1.5 * len(gates), 1.5 + 0.6 * len(tasks)))
+    image = ax.pcolormesh(values, cmap=HEATMAP, vmin=0, vmax=1, edgecolors="white", linewidth=2)
+    ax.invert_yaxis()
+    for i, task in enumerate(tasks):
+        for j, gate in enumerate(gates):
+            value = values[i, j]
+            text = "no run" if np.isnan(value) else f"{100 * value:.1f}"
+            color = INK_SECONDARY if np.isnan(value) else ("white" if value > 0.45 else INK)
+            ax.text(j + 0.5, i + 0.5, text, ha="center", va="center", fontsize=10, color=color)
+    lengths = {row["task"]: row["test_length"] for row in rows}
+    ax.set_xticks(np.arange(len(gates)) + 0.5, gates)
+    ax.set_yticks(np.arange(len(tasks)) + 0.5, [f"{task} (n = {lengths[task]})" for task in tasks])
+    ax.tick_params(length=0, colors=INK, labelsize=10)
+    ax.xaxis.tick_top()
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    colorbar = fig.colorbar(image, ax=ax, fraction=0.035, pad=0.02, ticks=[0, 0.5, 1])
+    colorbar.ax.set_yticklabels(["0", "50", "100"])
+    colorbar.ax.tick_params(colors=INK_SECONDARY, labelsize=8.5, length=0)
+    colorbar.outline.set_visible(False)
+    fig.suptitle("Exact-match accuracy (%) at the paper's test length n, example_confidence stopping",
+                 x=0.01, ha="left", fontsize=11, color=INK)
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    fig.savefig(results_root / "summary.png", dpi=130, facecolor="white")
+    plt.close(fig)
+    return rows
+
+
+def print_summary(rows: list, rules=STOPPING_RULES):
+    """Print accuracy (%) at the paper's test length as a table: mean +- std over seeds."""
+    print(f"\n{'task':15s} {'gate':14s} {'seeds':>5s} {'length':>6s}  " + "  ".join(f"{rule:>18s}" for rule in rules))
+    for row in rows:
+        cells = "  ".join(f"{100 * row[f'{rule}_mean']:11.1f} +- {100 * row[f'{rule}_std']:3.1f}" for rule in rules)
+        print(f"{row['task']:15s} {row['gate']:14s} {row['n_seeds']:5d} {row['test_length']:6d}  {cells}")
+
+
+def plot_all(results_root: Path) -> list:
+    """Rebuild every figure under results_root. Returns the summary rows."""
+    for task in TASKS:
+        path = plot_task(results_root, task)
+        if path:
+            print(f"wrote {path}")
+    rows = plot_summary(results_root)
+    if rows:
+        print(f"wrote {results_root / 'summary.png'} and {results_root / 'summary.csv'}")
+    return rows
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Rebuild all figures from the run folders.")
+    parser.add_argument("--root", default="results", help="results folder (default: results)")
+    print_summary(plot_all(Path(parser.parse_args().root)))

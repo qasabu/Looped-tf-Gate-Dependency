@@ -1,0 +1,93 @@
+"""One run: train -> evaluate -> save -> refresh figures.
+
+    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--smoke]
+
+The run folder results/<task>/<gate>/seed<k>/ gets config.yaml, train_log.csv, metrics.json
+and model.pt. Running the same task, gate and seed again overwrites the folder.
+"""
+
+import argparse
+import json
+import os
+import shutil
+from pathlib import Path
+
+import torch
+import wandb
+import yaml
+
+from looped import plots
+from looped.evaluate import evaluate
+from looped.gates import available_gates
+from looped.model import LoopedTransformer
+from looped.tasks import TASKS
+from looped.train import pick_device, set_seed, train
+
+CONFIG_DIR = Path(__file__).parent.parent / "configs"
+WANDB_PROJECT = "looped-tf-gates"  # override with the environment variable WANDB_PROJECT
+
+
+def load_config(task: str, steps: int | None = None, smoke: bool = False) -> dict:
+    """Read configs/<task>.yaml and apply the command-line overrides."""
+    config = yaml.safe_load((CONFIG_DIR / f"{task}.yaml").read_text())
+    if steps is not None:
+        config["train"]["steps"] = steps
+    if smoke:  # a quick end-to-end test of the code, not a result
+        config["train"]["steps"] = 50
+        config["eval"].update(lengths=[1, 6], paper_test_length=6, n_samples=32)
+    return config
+
+
+def results_root(smoke: bool = False) -> Path:
+    return Path("results_smoke" if smoke else "results")
+
+
+def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool = False) -> dict:
+    """Train and evaluate one model. Returns the content of metrics.json."""
+    config = load_config(task, steps, smoke)
+    config["gate"], config["seed"] = gate, seed
+
+    root = results_root(smoke)
+    run_dir = root / task / gate / f"seed{seed}"
+    shutil.rmtree(run_dir, ignore_errors=True)
+    run_dir.mkdir(parents=True)
+    (run_dir / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+
+    set_seed(seed)
+    device = torch.device("cpu") if smoke else pick_device()
+    task_module = TASKS[task]
+    model = LoopedTransformer(task_module.VOCAB_SIZE, task_module.EMBEDDING, gate=gate, **config["model"]).to(device)
+    print(f"\n=== {task} / {gate} / seed {seed}: {config['train']['steps']} steps on {device} -> {run_dir}", flush=True)
+
+    # WANDB_MODE=disabled or offline works as usual; --smoke never logs to wandb.
+    wandb.init(project=os.environ.get("WANDB_PROJECT", WANDB_PROJECT), name=f"{task}/{gate}/seed{seed}",
+               group=task, config=config, mode="disabled" if smoke else None)
+
+    train(model, task_module, config["train"], run_dir, device)
+
+    metrics = evaluate(model, task, config["eval"], config["train"]["max_digits"], device)
+    metrics.update(task=task, gate=gate, seed=seed)
+    (run_dir / "metrics.json").write_text(json.dumps(metrics))
+    torch.save(model.state_dict(), run_dir / "model.pt")
+
+    compare_png = plots.plot_task(root, task)
+    plots.plot_summary(root)
+
+    test_length = metrics["paper_test_length"]
+    at_test_length = {rule: plots.accuracy_at_test_length(metrics, rule) for rule in plots.STOPPING_RULES}
+    print(f"accuracy at length {test_length}: " + ", ".join(f"{rule} {100 * value:.1f}%" for rule, value in at_test_length.items()))
+    wandb.summary.update({f"test_accuracy/{rule}": value for rule, value in at_test_length.items()})
+    wandb.log({"compare": wandb.Image(str(compare_png))})
+    wandb.finish()
+    return metrics
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Train, evaluate and plot one run.")
+    parser.add_argument("--task", required=True, choices=list(TASKS))
+    parser.add_argument("--gate", required=True, choices=available_gates())
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--steps", type=int, default=None, help="override the config's number of training steps")
+    parser.add_argument("--smoke", action="store_true", help="50 steps on CPU, small evaluation, output in results_smoke/")
+    args = parser.parse_args()
+    run(args.task, args.gate, args.seed, args.steps, args.smoke)

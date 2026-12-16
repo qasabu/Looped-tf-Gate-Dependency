@@ -1,0 +1,23 @@
+# Binary addition. Settings from Fan et al. (src/conf/addition.yaml in the tag fan-original).
+task: addition
+
+model:
+  d_model: 256
+  n_layer: 3
+  n_head: 8
+
+train:
+  steps: 100001             # as in the original config
+  batch_size: 64
+  lr: 1.0e-4
+  max_digits: 19            # the curriculum grows from 1 digit to this
+  curriculum_interval: 1600   # steps between two curriculum increases
+  ema: false                # the paper reports that EMA helps on parity and binary_sum
+
+eval:
+  lengths: [1, 50]          # evaluate every length in this range
+  paper_test_length: 30
+  n_samples: 500
+  batch_size: 128
+  loop_factor: 2.0          # run this many times the loops the task assigns
+  converge_eps: 1.0e-3      # threshold of the "converged" stopping rule

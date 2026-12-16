@@ -1,0 +1,116 @@
+"""Several runs in a row: list the gates, pick a gate from a menu, run everything.
+
+The Makefile calls this file. Every menu choice can also be given as an option, so a coding
+agent never needs the menu:
+
+    python -m looped.cli list-gates
+    python -m looped.cli run-gate [--gate G] [--tasks all] [--seeds 1] [--steps N] [--smoke]
+    python -m looped.cli run-all  [--tasks all] [--seeds 1] [--steps N] [--smoke]
+    python -m looped.cli reproduce [--seeds 1]
+    python -m looped.cli env
+"""
+
+import argparse
+
+import torch
+
+from looped import plots
+from looped.gates import available_gates
+from looped.run import results_root, run
+from looped.tasks import TASKS
+from looped.train import pick_device
+
+PAPER_REFERENCE = "near 100%"  # Fan et al. report near-perfect accuracy at their test lengths on all six tasks
+
+
+def parse_names(value: str, available: list, what: str) -> list:
+    """'all' or a comma-separated list of names, checked against the available ones."""
+    if value == "all":
+        return list(available)
+    names = [name.strip() for name in value.split(",") if name.strip()]
+    for name in names:
+        if name not in available:
+            raise SystemExit(f"Unknown {what} '{name}'. Available: {', '.join(available)}")
+    return names
+
+
+def choose(what: str, options: list, allow_all: bool) -> list:
+    """Numbered menu on the terminal. Returns the chosen options as a list."""
+    print(f"\nChoose a {what}:")
+    for number, option in enumerate(options, start=1):
+        print(f"  {number}  {option}")
+    prompt = "Number (Enter = all): " if allow_all else "Number: "
+    while True:
+        answer = input(prompt).strip()
+        if answer == "" and allow_all:
+            return list(options)
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return [options[int(answer) - 1]]
+        print(f"Please type a number from 1 to {len(options)}.")
+
+
+def run_many(tasks: list, gates: list, n_seeds: int, steps, smoke: bool) -> list:
+    """Every gate x every task x every seed, one after another. Returns the summary rows."""
+    total = len(tasks) * len(gates) * n_seeds
+    print(f"{total} run(s): tasks {', '.join(tasks)} | gates {', '.join(gates)} | seeds 0..{n_seeds - 1}")
+    for task in tasks:
+        for gate in gates:
+            for seed in range(n_seeds):
+                run(task, gate, seed, steps, smoke)
+    return plots.plot_summary(results_root(smoke))
+
+
+def print_environment():
+    """Which torch build is installed and which device training will use."""
+    device = pick_device()
+    name = f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else ""
+    print(f"torch {torch.__version__}, device: {device}{name}")
+    if "+cu" in torch.__version__ and device.type != "cuda":
+        print("The CUDA build is installed but no GPU is usable. `nvidia-smi` must report CUDA "
+              "13.0 or higher; otherwise update the NVIDIA driver or run `make setup TORCH=cpu`.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run several gate experiments in a row.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list-gates", help="print the gates found in looped/gates/")
+    commands.add_parser("env", help="print the torch build and the device")
+    for name in ("run-gate", "run-all", "reproduce"):
+        command = commands.add_parser(name)
+        command.add_argument("--seeds", type=int, default=1, help="number of seeds: runs seeds 0 .. N-1")
+        if name != "reproduce":  # reproduce always uses exactly the paper's settings
+            command.add_argument("--tasks", default="all", help="'all' or a comma-separated list")
+            command.add_argument("--steps", type=int, default=None)
+            command.add_argument("--smoke", action="store_true")
+        if name == "run-gate":
+            command.add_argument("--gate", default=None, help="without it, a menu asks")
+    args = parser.parse_args()
+    gates, tasks = available_gates(), list(TASKS)
+
+    if args.command == "list-gates":
+        print("\n".join(gates))
+
+    elif args.command == "env":
+        print_environment()
+
+    elif args.command == "run-gate":
+        if args.gate is None:  # interactive: ask for the gate, then for the task
+            chosen_gates = choose("gate", gates, allow_all=False)
+            chosen_tasks = choose("task", tasks, allow_all=True)
+        else:
+            chosen_gates = parse_names(args.gate, gates, "gate")
+            chosen_tasks = parse_names(args.tasks, tasks, "task")
+        plots.print_summary(run_many(chosen_tasks, chosen_gates, args.seeds, args.steps, args.smoke))
+
+    elif args.command == "run-all":
+        plots.print_summary(run_many(parse_names(args.tasks, tasks, "task"), gates, args.seeds, args.steps, args.smoke))
+
+    elif args.command == "reproduce":
+        rows = run_many(tasks, ["none"], args.seeds, steps=None, smoke=False)
+        print("\nReproduction of Fan et al. (gate 'none'), exact-match accuracy at the paper's test length:")
+        plots.print_summary([row for row in rows if row["gate"] == "none"], rules=["oracle", "batch_confidence"])
+        print(f"Paper's reference for all six tasks: {PAPER_REFERENCE}.")
+
+
+if __name__ == "__main__":
+    main()
