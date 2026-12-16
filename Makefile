@@ -74,11 +74,12 @@ cluster-setup: cluster-check
 
 # Pull the latest code and queue one job that runs the chosen configs one after another.
 # Same variables as run-gate and run-all: GATE (empty = every gate), TASKS, SEEDS, STEPS; plus TIME.
+# No CPU or memory request: the cluster assigns both per GPU and rejects a job that sets --cpus-per-task.
 cluster-run: cluster-check
 	$(CLUSTER_SSH) 'set -e; cd $(CLUSTER_DIR) && git pull --ff-only && mkdir -p logs && \
 		CLUSTER_DIR=$(CLUSTER_DIR) GATE=$(GATE) TASKS=$(TASKS) SEEDS=$(SEEDS) STEPS=$(STEPS) \
 		sbatch --account=$(CLUSTER_ACCOUNT) --time=$(TIME) --gpus=$(CLUSTER_GPU):1 \
-			--cpus-per-task=2 --mem=16G --job-name=looped --output=logs/slurm-%j.out cluster/job.sh'
+			--job-name=looped --output=logs/slurm-%j.out cluster/job.sh'
 
 # The queue, and the last lines of the newest job log.
 cluster-status: cluster-check
