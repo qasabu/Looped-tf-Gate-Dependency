@@ -15,7 +15,7 @@ endif
 PYTHON := uv run --extra $(EXTRA) python
 
 GATE ?=
-TASK ?= all
+TASK ?=
 TASKS ?= all
 SEEDS ?= 1
 STEPS ?=
@@ -30,9 +30,9 @@ setup:
 list-gates:
 	@$(PYTHON) -m looped.cli list-gates
 
-# Without GATE a menu asks for the gate and the task.
+# Without GATE a menu asks for the gate, and for the task unless TASK is set.
 run-gate:
-	$(PYTHON) -m looped.cli run-gate $(if $(GATE),--gate $(GATE) --tasks $(TASK)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS))
+	$(PYTHON) -m looped.cli run-gate $(if $(GATE),--gate $(GATE)) $(if $(TASK),--tasks $(TASK)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS))
 
 run-all:
 	$(PYTHON) -m looped.cli run-all --tasks $(TASKS) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS))

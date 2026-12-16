@@ -79,7 +79,7 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("--seeds", type=int, default=1, help="number of seeds: runs seeds 0 .. N-1")
         if name != "reproduce":  # reproduce always uses exactly the paper's settings
-            command.add_argument("--tasks", default="all", help="'all' or a comma-separated list")
+            command.add_argument("--tasks", default=None, help="'all' (the default) or a comma-separated list")
             command.add_argument("--steps", type=int, default=None)
             command.add_argument("--smoke", action="store_true")
         if name == "run-gate":
@@ -94,16 +94,16 @@ def main():
         print_environment()
 
     elif args.command == "run-gate":
-        if args.gate is None:  # interactive: ask for the gate, then for the task
-            chosen_gates = choose("gate", gates, allow_all=False)
-            chosen_tasks = choose("task", tasks, allow_all=True)
-        else:
-            chosen_gates = parse_names(args.gate, gates, "gate")
+        interactive = args.gate is None  # then a menu asks for the gate, and for the task if it is not given
+        chosen_gates = choose("gate", gates, allow_all=False) if interactive else parse_names(args.gate, gates, "gate")
+        if args.tasks is not None:
             chosen_tasks = parse_names(args.tasks, tasks, "task")
+        else:
+            chosen_tasks = choose("task", tasks, allow_all=True) if interactive else tasks
         plots.print_summary(run_many(chosen_tasks, chosen_gates, args.seeds, args.steps, args.smoke))
 
     elif args.command == "run-all":
-        plots.print_summary(run_many(parse_names(args.tasks, tasks, "task"), gates, args.seeds, args.steps, args.smoke))
+        plots.print_summary(run_many(parse_names(args.tasks or "all", tasks, "task"), gates, args.seeds, args.steps, args.smoke))
 
     elif args.command == "reproduce":
         rows = run_many(tasks, ["none"], args.seeds, steps=None, smoke=False)

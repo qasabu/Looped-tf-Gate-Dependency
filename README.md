@@ -20,7 +20,7 @@ Variables are optional; defaults are in brackets. `SEEDS` is the number of seeds
 |---|---|
 | `make setup [TORCH=auto]` | create `.venv` with the CUDA 13.0 or the CPU build of torch |
 | `make list-gates` | print the gates found in `looped/gates/` |
-| `make run-gate [GATE= TASK=all SEEDS=1 STEPS=]` | run one gate. Without `GATE`, a menu asks for the gate and the task |
+| `make run-gate [GATE= TASK=all SEEDS=1 STEPS=]` | run one gate. Without `GATE`, a menu asks for the gate, and for the task unless `TASK` is set |
 | `make run-all [TASKS=all SEEDS=1 STEPS=]` | every gate x every task x every seed |
 | `make reproduce [SEEDS=1]` | gate `none` on all six tasks with exactly the paper's settings, then a table of accuracy at the paper's test lengths |
 | `make plots` | rebuild all figures from `results/` |
