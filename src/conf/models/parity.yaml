@@ -1,5 +1,0 @@
-model:
-    family: gpt2
-    n_embd: 256
-    n_layer: 1
-    n_head: 64
