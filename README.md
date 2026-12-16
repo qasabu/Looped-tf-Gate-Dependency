@@ -1,40 +1,211 @@
-## Looped Transformers for Length Generalization
-This project is for the paper: [Looped Transformers for Length Generalization](https://arxiv.org/abs/2409.15647). Some parts of the codebase are adapted from [in-context-learning](https://github.com/dtsip/in-context-learning) and [transformers](https://github.com/huggingface/transformers).
+# Looped transformers with gates
 
+This is the looped transformer of Fan et al., ["Looped Transformers for Length Generalization"](https://arxiv.org/abs/2409.15647) (ICLR 2025), rewritten as a small codebase for our gate experiments.
+In every loop a gate decides how much of the block's new output replaces the old state: `h_new = (1 - z) * h_prev + z * proposal`. The gate `none` is the original model.
 
-### Installing the dependencies:
+## Setup
+
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/).
+2. Run `make setup`.
+
+`make setup` installs PyTorch's CUDA 13.0 build if `nvidia-smi` works, otherwise the CPU build, and prints which torch and device it got. To choose yourself: `make setup TORCH=cpu` or `make setup TORCH=cu130`. On macOS the CPU build is PyPI's regular torch, which uses the Apple GPU (MPS).
+
+The CUDA build needs a recent NVIDIA driver: `nvidia-smi` should report CUDA 13.0 or higher. It also needs a Turing or newer GPU, so the cluster's GTX 1080 Ti won't work; request `--gpus 5060ti:1` or `--gpus 2080ti:1`.
+
+## Commands
+
+Variables are optional; defaults are in brackets. `SEEDS` is the number of seeds: `SEEDS=3` runs seeds 0, 1 and 2.
+
+| target | what it does |
+|---|---|
+| `make setup [TORCH=auto]` | create `.venv` with the CUDA 13.0 or the CPU build of torch |
+| `make list-gates` | print the gates found in `looped/gates/` |
+| `make run-gate [GATE= TASK=all SEEDS=1 STEPS=]` | run one gate. Without `GATE`, a menu asks for the gate and the task |
+| `make run-all [TASKS=all SEEDS=1 STEPS=]` | every gate x every task x every seed |
+| `make reproduce [SEEDS=1]` | gate `none` on all six tasks with exactly the paper's settings, then a table of accuracy at the paper's test lengths |
+| `make plots` | rebuild all figures from `results/` |
+| `make smoke` | every gate on parity for 50 steps on CPU, plus the block test. Under a minute |
+
+`TASK` and `TASKS` take `all`, one task, or a comma-separated list such as `TASKS=parity,copy`. `STEPS` overrides the number of training steps (100001 in the configs).
+
+One run without make:
+
 ```
-git clone https://github.com/UW-Madison-Lee-Lab/looped-tf.git
-cd ./looped-tf
-conda env create -f environment.yml
-conda activate ltf
-pip install torch==2.1.2+cu121 torchvision==0.16.2+cu121 torchaudio==2.1.2+cu121 --index-url https://download.pytorch.org/whl/cu121
+uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--smoke]
 ```
 
+Use `--extra cpu` on a machine without an NVIDIA GPU. A full run takes 100001 steps; start those on a GPU.
 
-### Getting started:
-
-First, populate `./src/conf/wandb.yaml` with your wandb info.
-
-To train for specific tasks, please run
-```
-conda activate ltf
-cd ./src
-python train.py --conf ./conf/task_name.yaml
-```
-
-where `task_name` can be "parity", "copy", "addition", "multi" (for multiplication), "sum_reverse", "dict" (for unique set).
-The training log and models would be saved in `./models`.
-
-If you find the code useful please cite:
+## Where things live
 
 ```
-@inproceedings{
-fan2025looped,
-title={Looped Transformers for Length Generalization},
-author={Ying Fan and Yilun Du and Kannan Ramchandran and Kangwook Lee},
-booktitle={The Thirteenth International Conference on Learning Representations},
-year={2025},
-url={https://openreview.net/forum?id=2edigk8yoU}
-}
+Makefile               all commands
+configs/<task>.yaml    model size, training settings and evaluation settings of each task
+looped/
+  block.py             GPT-2-style transformer stack in plain PyTorch, no positional encoding
+  model.py             LoopedTransformer: embedding, loop with input injection + gate, read-out
+  gates/
+    __init__.py        finds the gate files: available_gates(), build_gate()
+    base.py            the Gate interface
+    none.py            no gate = the original model
+    input_only.py      z = sigmoid(W x_emb + b)
+    step_only.py       z = sigmoid(W s(k) + b), s(k) = sinusoidal encoding of the loop index
+    state_only.py      z = sigmoid(W h_prev + b)
+    state_input.py     z = sigmoid(W_h h_prev + W_x x_emb + b)
+  tasks/
+    __init__.py        Batch dataclass and TASKS = {"parity": parity, ...}
+    parity.py  copy.py  addition.py  binary_sum.py  multiplication.py  unique_set.py
+  train.py             training loop: curriculum, AdamW, cosine learning-rate decay, EMA
+  evaluate.py          accuracy under four stopping rules and per-loop curves
+  plots.py             all figures
+  run.py               one run: train -> evaluate -> save -> refresh figures
+  cli.py               several runs: list gates, menu, run-all loop
+tests/
+  test_block_matches_gpt2.py   checks block.py against Hugging Face GPT-2
+cluster/
+  job.sh               Slurm job script, submitted by `make cluster-run`
+  config.example.env   template for your own cluster/config.env
+results/               created by runs, not in git
+results_smoke/         created by `make smoke`, not in git
 ```
+
+## Results
+
+Every run writes one folder. Running the same task, gate and seed again overwrites it.
+
+```
+results/<task>/<gate>/seed<k>/
+  config.yaml      the settings of the run, including gate and seed
+  train_log.csv    step, loss, current max digits, learning rate (every 100 steps)
+  metrics.json     accuracy per input length and per-loop curves
+  model.pt         the trained weights (the EMA weights if `ema: true`)
+results/<task>/compare.png
+results/summary.png
+results/summary.csv
+```
+
+After every run, the task's `compare.png` and the summary are rebuilt from all runs found under `results/`. Lines are gates, and a gate has the same color in every figure. With several seeds the line is the mean and the band reaches from the lowest to the highest seed.
+
+Accuracy is always exact match: an example counts only if every answer position is right. The evaluation runs twice the loops the task needs and reports four stopping rules:
+
+| rule | where the answer is read |
+|---|---|
+| `oracle` | at loop T(n), the number of loops the task assigns to length n |
+| `batch_confidence` | at one loop for all examples: the one where the model is most confident on average |
+| `example_confidence` | at each example's own most confident loop |
+| `converged` | at the first loop where the state changes by less than `converge_eps`, else the last loop |
+
+`compare.png` has six panels:
+
+1. Accuracy by input length with `oracle` stopping. Grey band = training lengths, dashed line = the paper's test length.
+2. The same with `example_confidence` stopping, which needs no oracle.
+3. At the paper's test length: accuracy after each loop.
+4. Same length: relative size of the state update after each loop (log axis).
+5. Same length: mean gate value in each loop.
+6. Training loss by step.
+
+Panels 3 to 5 share the loop axis; the dotted line marks T(n).
+
+`summary.png` is a heatmap with tasks as rows and gates as columns. Each cell is the accuracy at the paper's test length with `example_confidence` stopping. `summary.csv` has all four stopping rules as mean and std over seeds; `make run-all` prints it at the end.
+
+## Adding a gate
+
+1. Create `looped/gates/<name>.py`. The file name is the gate's name on the command line.
+2. Define one class that subclasses `Gate`.
+3. In `forward`, return z with values in [0, 1] and shape (B, T, d) or (B, T, 1), or `None` for no gate.
+4. Initialize the bias of the gate's final linear layer to `GATE_BIAS_INIT`, so the model starts close to the ungated one.
+5. Run `make smoke`.
+6. Run `make run-gate GATE=<name>`.
+
+A complete example, `looped/gates/proposal_only.py`:
+
+```python
+"""z = sigmoid(W proposal + b): the gate depends only on the block's new output."""
+
+import torch
+import torch.nn as nn
+
+from looped.gates.base import GATE_BIAS_INIT, Gate
+
+
+class ProposalOnlyGate(Gate):
+    def __init__(self, d_model):
+        super().__init__(d_model)
+        self.linear = nn.Linear(d_model, d_model)
+        nn.init.constant_(self.linear.bias, GATE_BIAS_INIT)
+
+    def forward(self, h_prev, proposal, x_emb, step):
+        return torch.sigmoid(self.linear(proposal))
+```
+
+Rules:
+
+- One gate per file.
+- The file name is the gate's name.
+- The class subclasses `Gate`.
+- A gate only computes z. It never changes the update rule, and `model.py`, `train.py` and `evaluate.py` stay untouched.
+
+Nothing has to be registered: `make list-gates` shows the new gate as soon as the file exists.
+
+## Adding a task
+
+1. Create `looped/tasks/<name>.py` with `VOCAB_SIZE`, `EMBEDDING` (`"onehot_linear"` or `"table"`) and `make_batch(batch_size, min_digits, max_digits) -> Batch`. `max_digits` is inclusive.
+2. Register it in `TASKS` in `looped/tasks/__init__.py`.
+3. Add `configs/<name>.yaml`; copy an existing config and adjust it.
+
+## wandb
+
+Every run logs to the wandb project `looped-tf-gates` under the name `<task>/<gate>/seed<k>`: loss, learning rate, current max digits and gradient norm every 100 steps, and at the end the accuracy under the four stopping rules and `compare.png`.
+
+- Log in once: `uv run --extra cpu wandb login` (or `--extra cu130`).
+- Another project or team: set `WANDB_PROJECT` or `WANDB_ENTITY`.
+- No logging: `WANDB_MODE=disabled make run-gate ...`. Log to disk only: `WANDB_MODE=offline`.
+- `make smoke` never logs to wandb.
+
+## Running on the cluster
+
+Run locally first. The cluster targets are an optional path to the ETH D-INFK student cluster; they use ssh, so you don't log in by hand. The code reaches the cluster only through git: push locally, the cluster pulls.
+
+One-time setup:
+
+1. Connect to the ETH VPN and make sure `ssh <login>@student-cluster.inf.ethz.ch` works with your ssh key.
+2. `cp cluster/config.example.env cluster/config.env` and fill it in. Git ignores `cluster/config.env`.
+3. `make cluster-setup`. It clones this repo into `CLUSTER_DIR`, installs uv if it is missing and creates the environment.
+4. Optional, for wandb: log in to the cluster once, `cd` into `CLUSTER_DIR` and run `uv run --extra cu130 wandb login`. Without it, jobs log offline; upload those runs later with `uv run --extra cu130 wandb sync wandb/offline-*`.
+
+Every time:
+
+| target | what it does |
+|---|---|
+| `git push` | the cluster only sees pushed commits |
+| `make cluster-run [GATE= TASKS=all SEEDS=1 STEPS= TIME=01:00:00]` | `git pull` on the cluster, then queue one job that runs the chosen configs one after another. Without `GATE` it runs every gate |
+| `make cluster-status` | the queue (`squeue`) and the last lines of the newest job log |
+| `make cluster-fetch` | copy the cluster's `results/` into the local `results/` and rebuild the figures |
+
+Example: `make cluster-run GATE=state_only TASKS=parity,copy TIME=04:00:00`.
+
+Things to know:
+
+- **GPU:** set `CLUSTER_GPU` to `5060ti` or `2080ti`. The CUDA 13 build does not run on the GTX 1080 Ti, and `make cluster-run` refuses it.
+- **Login nodes** are for setup only. Never train there.
+- **Limits per user:** 1 running job and 2 queued, 1 GPU, 24 GiB RAM. This is why one job runs several configs in a row.
+- **Time:** a job is killed at `TIME` (the cluster's default is 60 minutes). There is no resume: the config that was running is lost and starts from step 0 next time. Split long sweeps with `GATE=` and `TASKS=`.
+- **Storage:** the home directory has only 20 GiB, so the repo, the environment and the results live under `/scratch/users/<login>` (100 GiB, not backed up).
+- **Fetch regularly:** access and data are deleted when the course ends. `make cluster-fetch` is the only copy you keep.
+
+## Reproduction reference
+
+`make reproduce` trains the gate `none` with the paper's settings and prints its accuracy next to the paper's. Fan et al. report near 100% exact-match accuracy with oracle stopping at these test lengths, after training on the lengths in the last column:
+
+| task | paper's test length | training lengths |
+|---|---|---|
+| parity | 40 | 1 to 20 |
+| copy | 30 | 1 to 19 |
+| addition | 30 | 1 to 19 |
+| binary_sum | 24 | 1 to 19 |
+| multiplication | 15 | 1 to 11 |
+| unique_set | 30 | 1 to 19 |
+
+For multiplication, the length is that of the second operand; the first has 1 or 2 digits in training and 2 at test. The paper reports that EMA helps on parity and binary_sum; it is off in the configs, as in the original ones (`ema: true` turns it on).
+
+The original code is kept under the git tag `fan-original`. It called three tasks differently: `sum_reverse` is now `binary_sum`, `multi` is `multiplication`, `dict` is `unique_set`.
