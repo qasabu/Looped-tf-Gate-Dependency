@@ -1,0 +1,39 @@
+[project]
+name = "looped"
+version = "0.1.0"
+description = "Looped transformers (Fan et al., ICLR 2025) with gates on the state update"
+requires-python = ">=3.11"
+dependencies = ["numpy", "pyyaml", "matplotlib", "wandb"]
+
+# PyTorch comes through exactly one of these two extras (see the Makefile's TORCH variable).
+# Both are pinned to 2.14.x: it is the last release published for CUDA 13.0.
+[project.optional-dependencies]
+cpu = ["torch>=2.14,<2.15"]
+cu130 = ["torch>=2.14,<2.15"]
+
+[dependency-groups]
+dev = ["pytest"]
+check = ["transformers"]  # only for tests/test_block_matches_gpt2.py
+
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "cu130" }]]
+
+# On macOS the cpu extra falls through to PyPI's regular torch, which includes MPS.
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu130", extra = "cu130" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

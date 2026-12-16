@@ -1,4 +1,8 @@
-__pycache__
-/models
-wandb
-/src/models
+__pycache__/
+.venv/
+.pytest_cache/
+wandb/
+results/
+results_smoke/
+logs/
+cluster/config.env
