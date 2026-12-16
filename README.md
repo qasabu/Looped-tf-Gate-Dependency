@@ -168,7 +168,7 @@ Run locally first. The cluster targets are an optional path to the ETH D-INFK st
 
 One-time setup:
 
-1. Connect to the ETH VPN and make sure `ssh <login>@student-cluster.inf.ethz.ch` works with your ssh key.
+1. Connect to the ETH VPN and make sure `ssh <login>@student-cluster.inf.ethz.ch` works without a password. If it asks for one, install your ssh key once with `ssh-copy-id <login>@student-cluster.inf.ethz.ch`.
 2. `cp cluster/config.example.env cluster/config.env` and fill it in. Git ignores `cluster/config.env`.
 3. `make cluster-setup`. It clones this repo into `CLUSTER_DIR`, installs uv if it is missing and creates the environment.
 4. Optional, for wandb: log in to the cluster once, `cd` into `CLUSTER_DIR` and run `uv run --extra cu130 wandb login`. Without it, jobs log offline; upload those runs later with `uv run --extra cu130 wandb sync wandb/offline-*`.
