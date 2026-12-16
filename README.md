@@ -180,15 +180,18 @@ Every time:
 | target | what it does |
 |---|---|
 | `git push` | the cluster only sees pushed commits |
-| `make cluster-run [GATE= TASKS=all SEEDS=1 STEPS= SKIP_DONE= TIME=7-00:00:00]` | `git pull` on the cluster, then queue one job that runs the chosen configs one after another. Without `GATE` it runs every gate. It refuses to start while you have unpushed commits |
+| `make cluster-run [GATE= TASKS=all SEEDS=1 STEPS= SKIP_DONE= TIME=04:00:00]` | `git pull` on the cluster, then queue one job that runs the chosen configs one after another. Without `GATE` it runs every gate. It refuses to start while you have unpushed commits |
 | `make cluster-status` | the queue (`squeue`) and the last lines of the newest job log |
 | `make cluster-fetch` | copy the cluster's `results/` into the local `results/` and rebuild the figures |
 
 Examples:
 
-- `make cluster-run`: the whole sweep, every gate on every task, in one job.
-- `make cluster-run GATE=state_only TASKS=parity,copy`: one gate on two tasks.
-- `make cluster-run SKIP_DONE=1`: continue the sweep after a job was killed or failed. Only the run that was in progress is lost.
+- `make cluster-run GATE=none TASKS=parity`: one run, well inside the default limit of 4 hours.
+- `make cluster-run GATE=state_only TASKS=parity,copy TIME=06:00:00`: one gate on two tasks.
+- `make cluster-run TIME=5-00:00:00`: the whole sweep, every gate on every task, in one job.
+- `make cluster-run TIME=5-00:00:00 SKIP_DONE=1`: continue the sweep after a job was killed or failed. Only the run that was in progress is lost.
+
+Set `TIME` from the table below, plus some margin.
 
 How long it takes on one RTX 5060 Ti, measured with the gate `none` (the other gates take up to about 15% longer):
 
@@ -208,7 +211,7 @@ Things to know:
 - **GPU:** set `CLUSTER_GPU` to `5060ti` or `2080ti`. The CUDA 13 build does not run on the GTX 1080 Ti, and `make cluster-run` refuses it.
 - **Login nodes** are for setup only. Never train there.
 - **Limits per user:** 1 running job and 2 queued, 1 GPU, 24 GiB RAM. This is why one job runs several configs in a row.
-- **Time:** a job is killed at `TIME`. The default is 7 days, the cluster's maximum; a job ends as soon as its runs are done. A single run cannot be resumed: if the job is killed, the run in progress is lost. Finished runs are kept, and `SKIP_DONE=1` continues with the rest.
+- **Time:** a job is killed at `TIME`. The default is 4 hours; the cluster's maximum is 7 days. A job ends as soon as its runs are done, but a job that hangs uses GPU hours until the limit, so do not set `TIME` far above what the job needs. A single run cannot be resumed: if the job is killed, the run in progress is lost. Finished runs are kept, and `SKIP_DONE=1` continues with the rest.
 - **Storage:** the home directory has only 20 GiB, so the repo, the environment and the results live under `/scratch/users/<login>` (100 GiB, not backed up).
 - **Fetch regularly:** access and data are deleted when the course ends. `make cluster-fetch` is the only copy you keep.
 

@@ -56,8 +56,9 @@ smoke:
 # the cluster only through git: push locally, the cluster pulls.
 
 -include cluster/config.env
-# Time limit of a cluster job: 7 days, the cluster's maximum. A job ends as soon as its runs are done.
-TIME ?= 7-00:00:00
+# Time limit of a cluster job. A job ends as soon as its runs are done, but a job that hangs uses
+# GPU hours until this limit, so set TIME to what the job needs (the cluster's maximum is 7-00:00:00).
+TIME ?= 04:00:00
 CLUSTER_SSH = ssh $(CLUSTER_USER)@$(CLUSTER_HOST)
 # The clone URL of this repo, as https so the cluster needs no GitHub key for a public fork.
 REPO_URL = $(shell git remote get-url origin | sed -E 's|^git@github.com:|https://github.com/|')
