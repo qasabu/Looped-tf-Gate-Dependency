@@ -94,6 +94,13 @@ def style_axis(ax, title, xlabel=None, ylabel=None):
         ax.spines[side].set_color(AXIS)
 
 
+def text_color_on(fill) -> str:
+    """White or dark ink for text on a filled cell: whichever contrasts more with the fill."""
+    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in fill[:3])
+    luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return "white" if luminance < 0.2 else INK
+
+
 # ---------------------------------------------------------------- one figure per task
 
 def plot_task(results_root: Path, task: str):
@@ -219,14 +226,16 @@ def plot_summary(results_root: Path):
     cell = {(row["task"], row["gate"]): row["example_confidence_mean"] for row in rows}
     values = np.array([[cell.get((task, gate), np.nan) for gate in gates] for task in tasks])
 
-    fig, ax = plt.subplots(figsize=(2.2 + 1.5 * len(gates), 1.5 + 0.6 * len(tasks)))
+    # At least 7.5 inches wide, so the title fits even with one or two gates.
+    width, height = max(7.5, 2.6 + 1.5 * len(gates)), 1.9 + 0.6 * len(tasks)
+    fig, ax = plt.subplots(figsize=(width, height))
     image = ax.pcolormesh(values, cmap=HEATMAP, vmin=0, vmax=1, edgecolors="white", linewidth=2)
     ax.invert_yaxis()
     for i, task in enumerate(tasks):
         for j, gate in enumerate(gates):
             value = values[i, j]
             text = "no run" if np.isnan(value) else f"{100 * value:.1f}"
-            color = INK_SECONDARY if np.isnan(value) else ("white" if value > 0.45 else INK)
+            color = INK_SECONDARY if np.isnan(value) else text_color_on(HEATMAP(value))
             ax.text(j + 0.5, i + 0.5, text, ha="center", va="center", fontsize=10, color=color)
     lengths = {row["task"]: row["test_length"] for row in rows}
     ax.set_xticks(np.arange(len(gates)) + 0.5, gates)
@@ -239,9 +248,11 @@ def plot_summary(results_root: Path):
     colorbar.ax.set_yticklabels(["0", "50", "100"])
     colorbar.ax.tick_params(colors=INK_SECONDARY, labelsize=8.5, length=0)
     colorbar.outline.set_visible(False)
-    fig.suptitle("Exact-match accuracy (%) at the paper's test length n, example_confidence stopping",
-                 x=0.01, ha="left", fontsize=11, color=INK)
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    # Title and subtitle sit in a strip of fixed height above the heatmap.
+    fig.text(0.02, 1 - 0.16 / height, "Accuracy at the paper's test length", va="top", fontsize=12, color=INK)
+    fig.text(0.02, 1 - 0.44 / height, "Exact match in %, example_confidence stopping, mean over seeds. n = test length.",
+             va="top", fontsize=9.5, color=INK_SECONDARY)
+    fig.tight_layout(rect=(0, 0, 1, 1 - 0.75 / height))
     fig.savefig(results_root / "summary.png", dpi=130, facecolor="white")
     plt.close(fig)
     return rows
