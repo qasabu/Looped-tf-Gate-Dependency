@@ -104,9 +104,11 @@ Accuracy is always exact match: an example counts only if every answer position 
 3. At the paper's test length: accuracy after each loop.
 4. Same length: relative size of the state update after each loop (log axis).
 5. Same length: mean gate value in each loop.
-6. Training loss by step.
+6. Training loss by step (log axis; a loss below 1e-7 is drawn at 1e-7).
 
 Panels 3 to 5 share the loop axis; the dotted line marks T(n).
+
+A run without a `metrics.json` has not finished: it is still training, or it stopped before the end. Its training loss is a thin line in panel 6, and it is in no other panel and not in the summary. While no run of a task has finished, `compare.png` is the training loss alone.
 
 `summary.png` is a heatmap with tasks as rows and gates as columns. Each cell is the accuracy at the paper's test length with `example_confidence` stopping. `summary.csv` has all four stopping rules as mean and std over seeds; `make run-all` prints it at the end.
 
@@ -182,7 +184,7 @@ Every time:
 | `git push` | the cluster only sees pushed commits |
 | `make cluster-run [GATE= TASKS=all SEEDS=1 STEPS= SKIP_DONE= TIME=04:00:00]` | `git pull` on the cluster, then queue one job that runs the chosen configs one after another. Without `GATE` it runs every gate. It refuses to start while you have unpushed commits |
 | `make cluster-status` | the queue (`squeue`) and the last lines of the newest job log |
-| `make cluster-fetch` | copy the cluster's `results/` into the local `results/` and rebuild the figures |
+| `make cluster-fetch` | copy the cluster's `results/` into the local `results/` and rebuild the figures. While a job is running, this shows the training loss of the run in progress |
 
 Examples:
 

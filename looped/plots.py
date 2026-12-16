@@ -7,6 +7,8 @@ can recreate them at any time.
 
 Lines are gates. A gate keeps its color in every figure. With several seeds, the line is
 the mean and the shaded band reaches from the lowest to the highest seed.
+
+A run without a metrics.json has not finished. Only its training loss is drawn.
 """
 
 import argparse
@@ -38,9 +40,17 @@ GATE_COLORS = {
 EXTRA_COLORS = ["#008a17", "#6a4ce2", "#ec4647"]  # green, violet, red: for gates added later
 INK, INK_SECONDARY, GRID, AXIS, TRAIN_BAND = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#efefef"
 HEATMAP = LinearSegmentedColormap.from_list("blue", ["#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e"])
+LOSS_FLOOR = 1e-7  # the loss axis is logarithmic and cannot show zero: lower values are drawn here
 
 
 # ---------------------------------------------------------------- reading the run folders
+
+def read_train_log(run_dir: Path):
+    """(steps, losses) from the train_log.csv of one run."""
+    with open(run_dir / "train_log.csv", newline="") as log_file:
+        rows = list(csv.DictReader(log_file))
+    return np.array([float(row["step"]) for row in rows]), np.array([float(row["loss"]) for row in rows])
+
 
 def load_runs(task_dir: Path) -> dict:
     """{gate: [run, ...]} for all finished runs of one task. A run is its metrics.json plus
@@ -48,16 +58,25 @@ def load_runs(task_dir: Path) -> dict:
     runs = {}
     for metrics_file in sorted(task_dir.glob("*/seed*/metrics.json")):
         run = json.loads(metrics_file.read_text())
-        log = np.loadtxt(metrics_file.parent / "train_log.csv", delimiter=",", skiprows=1, ndmin=2)
-        run["train_steps"], run["train_loss"] = log[:, 0], log[:, 1]
+        run["train_steps"], run["train_loss"] = read_train_log(metrics_file.parent)
         runs.setdefault(metrics_file.parent.parent.name, []).append(run)
     return runs
 
 
+def load_unfinished(task_dir: Path) -> dict:
+    """{gate: [(steps, losses), ...]} for the runs of one task that have a training log but no
+    metrics.json: they are still training, or they stopped before the end."""
+    logs = {}
+    for log_file in sorted(task_dir.glob("*/seed*/train_log.csv")):
+        if not (log_file.parent / "metrics.json").exists():
+            logs.setdefault(log_file.parent.parent.name, []).append(read_train_log(log_file.parent))
+    return logs
+
+
 def gate_styles(results_root: Path) -> dict:
-    """{gate: (color, linestyle)} for every gate that has results, in plotting order.
+    """{gate: (color, linestyle)} for every gate that has a run, in plotting order.
     The initial gates have fixed colors; other gates take the extra colors by sorted name."""
-    found = {path.parent.parent.name for path in results_root.glob("*/*/seed*/metrics.json")}
+    found = {path.parent.parent.name for path in results_root.glob("*/*/seed*/train_log.csv")}
     styles = {gate: (color, "-") for gate, color in GATE_COLORS.items() if gate in found}
     for i, gate in enumerate(sorted(found - set(GATE_COLORS))):
         # After the extra colors are used up, they repeat with a dashed line.
@@ -94,6 +113,35 @@ def style_axis(ax, title, xlabel=None, ylabel=None):
         ax.spines[side].set_color(AXIS)
 
 
+def draw_loss(ax, runs, unfinished, styles, title):
+    """The training-loss panel. The finished seeds of a gate are one line, as in every panel.
+    A run that has not finished is a thin line of its own."""
+    for gate, (color, linestyle) in styles.items():
+        if gate in runs:
+            losses = [np.maximum(run["train_loss"], LOSS_FLOOR) for run in runs[gate]]
+            draw_seeds(ax, runs[gate][0]["train_steps"], losses, color, linestyle)
+        for steps, loss in unfinished.get(gate, []):
+            ax.plot(steps, np.maximum(loss, LOSS_FLOOR), color=color, linestyle=linestyle, linewidth=1,
+                    marker="o" if len(steps) == 1 else None)
+    ax.set_yscale("log")
+    style_axis(ax, title, xlabel="training step", ylabel=f"loss (drawn at {LOSS_FLOOR:g} if lower)")
+
+
+def gate_handles(runs, unfinished, styles) -> list:
+    """Legend entries for the gates, with the number of finished and unfinished runs."""
+    handles = []
+    for gate, (color, linestyle) in styles.items():
+        counts = []
+        if gate in runs:
+            counts.append(f"{len(runs[gate])} seed{'s' if len(runs[gate]) > 1 else ''}")
+        if gate in unfinished:
+            counts.append(f"{len(unfinished[gate])} unfinished")
+        if counts:
+            handles.append(Line2D([], [], color=color, linestyle=linestyle, linewidth=2,
+                                  label=f"{gate}  ({', '.join(counts)})"))
+    return handles
+
+
 def text_color_on(fill) -> str:
     """White or dark ink for text on a filled cell: whichever contrasts more with the fill."""
     r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in fill[:3])
@@ -105,11 +153,22 @@ def text_color_on(fill) -> str:
 
 def plot_task(results_root: Path, task: str):
     """Write results/<task>/compare.png from all runs of the task. Returns its path, or None
-    if the task has no finished run."""
-    runs = load_runs(results_root / task)
-    if not runs:
+    if the task has no run. While no run has finished, the figure is the training loss alone."""
+    runs, unfinished = load_runs(results_root / task), load_unfinished(results_root / task)
+    if not runs and not unfinished:
         return None
     styles = gate_styles(results_root)
+    path = results_root / task / "compare.png"
+    if not runs:
+        fig, ax_loss = plt.subplots(figsize=(8, 4.8))
+        draw_loss(ax_loss, runs, unfinished, styles, "Training loss so far. The other panels need a finished run.")
+        ax_loss.legend(handles=gate_handles(runs, unfinished, styles), loc="upper right", frameon=False,
+                       fontsize=10, labelcolor=INK)
+        fig.suptitle(f"{task}: no finished run yet", x=0.02, ha="left", fontsize=14, color=INK)
+        fig.tight_layout()
+        fig.savefig(path, dpi=130, facecolor="white")
+        plt.close(fig)
+        return path
     reference = next(iter(runs.values()))[0]
     test_length, max_train = reference["paper_test_length"], reference["max_train_digits"]
     oracle_loops = reference["oracle_loops"][reference["lengths"].index(test_length)]
@@ -141,8 +200,6 @@ def plot_task(results_root: Path, task: str):
             # The update of loop 1 is undefined (the state starts at zero), so it starts at loop 2.
             draw_seeds(ax_update, loops[1:], [c["update"][1:] for c in curves], color, linestyle)
             draw_seeds(ax_gate, loops, [c["gate"] for c in curves], color, linestyle)
-        # Panel 6: training loss.
-        draw_seeds(ax_loss, seeds[0]["train_steps"], [run["train_loss"] for run in seeds], color, linestyle)
 
     for ax, rule in [(ax_oracle, "oracle"), (ax_confidence, "example_confidence")]:
         ax.axvspan(1, max_train, color=TRAIN_BAND, zorder=0)
@@ -165,26 +222,23 @@ def plot_task(results_root: Path, task: str):
         ax.tick_params(labelbottom=False)
     fig.align_ylabels([ax_accuracy, ax_update, ax_gate])
 
-    ax_loss.set_yscale("log")
-    style_axis(ax_loss, "6  Training loss", xlabel="training step", ylabel="loss")
+    draw_loss(ax_loss, runs, unfinished, styles, "6  Training loss")
 
     # One legend for the whole figure, in the free cell at the bottom right.
     ax_legend.axis("off")
-    handles = [Line2D([], [], color=color, linestyle=linestyle, linewidth=2,
-                      label=f"{gate}  ({len(runs[gate])} seed{'s' if len(runs[gate]) > 1 else ''})")
-               for gate, (color, linestyle) in styles.items() if gate in runs]
-    handles += [
+    handles = gate_handles(runs, unfinished, styles) + [
         Patch(color=TRAIN_BAND, label=f"training lengths (1 to {max_train})"),
         Line2D([], [], color=INK_SECONDARY, linestyle="--", linewidth=1, label=f"paper's test length ({test_length})"),
         Line2D([], [], color=INK_SECONDARY, linestyle=":", linewidth=1.2,
                label=f"T(n) = {oracle_loops}: the loop where oracle stopping reads"),
     ]
+    if unfinished:
+        handles.append(Line2D([], [], color=INK_SECONDARY, linewidth=1, label="thin line in panel 6: an unfinished run"))
     ax_legend.legend(handles=handles, loc="upper left", frameon=False, fontsize=10, labelcolor=INK,
                      title="Gates (line = mean over seeds, band = min to max)", title_fontsize=10,
                      alignment="left")
 
     fig.suptitle(f"{task}: gates compared", x=0.05, ha="left", fontsize=14, color=INK)
-    path = results_root / task / "compare.png"
     fig.savefig(path, dpi=130, facecolor="white")
     plt.close(fig)
     return path
@@ -222,7 +276,7 @@ def plot_summary(results_root: Path):
             writer.writerow({k: f"{v:.4f}" if isinstance(v, float) else v for k, v in row.items()})
 
     tasks = [task for task in TASKS if any(row["task"] == task for row in rows)]
-    gates = list(gate_styles(results_root))
+    gates = [gate for gate in gate_styles(results_root) if any(row["gate"] == gate for row in rows)]
     cell = {(row["task"], row["gate"]): row["example_confidence_mean"] for row in rows}
     values = np.array([[cell.get((task, gate), np.nan) for gate in gates] for task in tasks])
 
@@ -260,6 +314,9 @@ def plot_summary(results_root: Path):
 
 def print_summary(rows: list, rules=STOPPING_RULES):
     """Print accuracy (%) at the paper's test length as a table: mean +- std over seeds."""
+    if not rows:
+        print("no finished run yet, so there is no accuracy to report")
+        return
     print(f"\n{'task':15s} {'gate':14s} {'seeds':>5s} {'length':>6s}  " + "  ".join(f"{rule:>18s}" for rule in rules))
     for row in rows:
         cells = "  ".join(f"{100 * row[f'{rule}_mean']:11.1f} +- {100 * row[f'{rule}_std']:3.1f}" for rule in rules)

@@ -90,7 +90,7 @@ def train(model, task, cfg: dict, run_dir, device):
                                 average.mul_(EMA_DECAY).add_(p, alpha=1 - EMA_DECAY)
 
             if step % LOG_EVERY == 0:
-                log.writerow([step, f"{loss.item():.6f}", current_max, f"{lr:.6e}"])
+                log.writerow([step, f"{loss.item():.6e}", current_max, f"{lr:.6e}"])
                 log_file.flush()
                 print(f"step {step:6d}  loss {loss.item():.4f}  max_digits {current_max:2d}  lr {lr:.2e}", flush=True)
                 if wandb.run is not None:
