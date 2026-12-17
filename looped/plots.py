@@ -1,7 +1,7 @@
 """All figures. They are rebuilt from the run folders under results/, so `make plots`
 can recreate them at any time.
 
-    results/<task>/compare.png   the gates on one task, eight panels
+    results/<task>/compare.png   the gates on one task, nine panels
     results/summary.png          tasks x gates heatmap at the paper's test length
     results/summary.csv          the same for all four stopping rules, mean and std over seeds
 
@@ -197,19 +197,21 @@ def plot_task(results_root: Path, task: str):
     test_length, max_train = reference["paper_test_length"], reference["max_train_digits"]
     oracle_loops = reference["oracle_loops"][reference["lengths"].index(test_length)]
 
-    # Three columns: accuracy by length (panels 1 to 4), loop by loop (5 to 7), loss and legend.
+    # Three columns: accuracy by length (panels 1 to 4), loop by loop (5 to 8), loss and legend.
     fig = plt.figure(figsize=(16, 10.5))
     columns = fig.add_gridspec(1, 3, wspace=0.2, left=0.05, right=0.98, top=0.91, bottom=0.06)
     left, middle, right = (columns[0, i].subgridspec(rows, 1, hspace=0.3)
-                           for i, rows in enumerate([len(LENGTH_PANELS), 3, 2]))
+                           for i, rows in enumerate([len(LENGTH_PANELS), 4, 2]))
     ax_oracle = fig.add_subplot(left[0])
     length_axes = [ax_oracle] + [fig.add_subplot(left[i], sharex=ax_oracle) for i in range(1, len(LENGTH_PANELS))]
-    ax_accuracy = fig.add_subplot(middle[0])
-    ax_update = fig.add_subplot(middle[1], sharex=ax_accuracy)
-    ax_gate = fig.add_subplot(middle[2], sharex=ax_accuracy)
+    ax_train_accuracy = fig.add_subplot(middle[0])  # its own loop axis: a shorter input runs fewer loops
+    ax_accuracy = fig.add_subplot(middle[1])
+    ax_update = fig.add_subplot(middle[2], sharex=ax_accuracy)
+    ax_gate = fig.add_subplot(middle[3], sharex=ax_accuracy)
     ax_loss = fig.add_subplot(right[0])
     ax_legend = fig.add_subplot(right[1])
 
+    train_oracle_loops = None  # T(n) at the longest training length, if a run saved that curve
     for gate, (color, linestyle) in styles.items():
         if gate not in runs:
             continue
@@ -217,7 +219,13 @@ def plot_task(results_root: Path, task: str):
         # Panels 1 to 4: accuracy against input length.
         for ax, (rule, _) in zip(length_axes, LENGTH_PANELS):
             draw_seeds(ax, seeds[0]["lengths"], [run["accuracy"][rule] for run in seeds], color, linestyle)
-        # Panels 5 to 7: what happens loop by loop at the paper's test length.
+        # Panel 5: accuracy loop by loop at the longest training length.
+        curves = [run["curves"][str(max_train)] for run in seeds if str(max_train) in run["curves"]]
+        if curves:
+            train_oracle_loops = curves[0]["oracle_loops"]
+            loops = np.arange(1, len(curves[0]["accuracy"]) + 1)
+            draw_seeds(ax_train_accuracy, loops, [c["accuracy"] for c in curves], color, linestyle)
+        # Panels 6 to 8: what happens loop by loop at the paper's test length.
         curves = [run["curves"][str(test_length)] for run in seeds if str(test_length) in run["curves"]]
         if curves:
             loops = np.arange(1, len(curves[0]["accuracy"]) + 1)
@@ -233,34 +241,46 @@ def plot_task(results_root: Path, task: str):
         ax.set_xlim(reference["lengths"][0], reference["lengths"][-1])
         style_axis(ax, title, xlabel="input length" if ax is length_axes[-1] else None, ylabel="exact-match accuracy")
 
+    if train_oracle_loops is None:  # the runs did not evaluate this length (as in `make smoke`)
+        ax_train_accuracy.text(0.5, 0.5, f"input length {max_train} was not evaluated", ha="center", va="center",
+                               transform=ax_train_accuracy.transAxes, fontsize=9.5, color=INK_SECONDARY)
+        ax_train_accuracy.set_xticks([])
+    else:
+        ax_train_accuracy.axvline(train_oracle_loops, color=INK_SECONDARY, linestyle=":", linewidth=1.2)
     for ax in (ax_accuracy, ax_update, ax_gate):
         ax.axvline(oracle_loops, color=INK_SECONDARY, linestyle=":", linewidth=1.2)
-    ax_accuracy.set_ylim(-0.03, 1.03)
-    ax_gate.set_ylim(-0.03, 1.03)
+    for ax in (ax_train_accuracy, ax_accuracy, ax_gate):
+        ax.set_ylim(-0.03, 1.03)
     ax_update.set_yscale("log")
     # Converged stopping reads an example at its first loop below this line (panel 4 is the result).
     ax_update.axhline(reference["converge_eps"], color=INK_SECONDARY, linestyle="-.", linewidth=1)
-    style_axis(ax_accuracy, f"5  Accuracy after each loop, input length {test_length}", ylabel="accuracy")
-    style_axis(ax_update, "6  Relative update size |h_new - h| / |h| after each loop", ylabel="update")
-    style_axis(ax_gate, "7  Mean gate value in each loop", xlabel="loop", ylabel="gate z")
+    style_axis(ax_train_accuracy, f"5  Accuracy after each loop, input length {max_train} (longest in training)",
+               ylabel="accuracy")
+    style_axis(ax_accuracy, f"6  Same, input length {test_length} (paper's test length)", ylabel="accuracy")
+    style_axis(ax_update, f"7  Relative update size |h_new - h| / |h|, input length {test_length}", ylabel="update")
+    style_axis(ax_gate, f"8  Mean gate value in each loop, input length {test_length}", xlabel="loop", ylabel="gate z")
     for ax in (*length_axes[:-1], ax_accuracy, ax_update):  # the panel below shows the shared x-axis
         ax.tick_params(labelbottom=False)
-    fig.align_ylabels([ax_accuracy, ax_update, ax_gate])
+    fig.align_ylabels([ax_train_accuracy, ax_accuracy, ax_update, ax_gate])
 
-    draw_loss(ax_loss, runs, unfinished, styles, "8  Training loss")
+    draw_loss(ax_loss, runs, unfinished, styles, "9  Training loss")
 
     # One legend for the whole figure, in the free cell at the bottom right.
     ax_legend.axis("off")
+    oracle_label = "T(n): the loop where oracle stopping reads\n"
+    if train_oracle_loops is None:
+        oracle_label += f"({oracle_loops} in panels 6 to 8)"
+    else:
+        oracle_label += f"({train_oracle_loops} in panel 5, {oracle_loops} in panels 6 to 8)"
     handles = gate_handles(runs, unfinished, styles) + [
         Patch(color=TRAIN_BAND, label=f"training lengths (1 to {max_train})"),
         Line2D([], [], color=INK_SECONDARY, linestyle="--", linewidth=1, label=f"paper's test length ({test_length})"),
-        Line2D([], [], color=INK_SECONDARY, linestyle=":", linewidth=1.2,
-               label=f"T(n) = {oracle_loops}: the loop where oracle stopping reads"),
+        Line2D([], [], color=INK_SECONDARY, linestyle=":", linewidth=1.2, label=oracle_label),
         Line2D([], [], color=INK_SECONDARY, linestyle="-.", linewidth=1,
                label=f"update {reference['converge_eps']:g}: below it, converged stopping reads"),
     ]
     if unfinished:
-        handles.append(Line2D([], [], color=INK_SECONDARY, linewidth=1, label="thin line in panel 8: an unfinished run"))
+        handles.append(Line2D([], [], color=INK_SECONDARY, linewidth=1, label="thin line in panel 9: an unfinished run"))
     ax_legend.legend(handles=handles, loc="upper left", frameon=False, fontsize=10, labelcolor=INK,
                      title="Gates (line = mean over seeds, band = min to max)", title_fontsize=10,
                      alignment="left")

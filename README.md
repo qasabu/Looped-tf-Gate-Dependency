@@ -106,20 +106,21 @@ Accuracy is always exact match: an example counts only if every answer position 
 | `example_confidence` | at each example's own most confident loop |
 | `converged` | at the first loop where the state changes by less than `converge_eps`, else the last loop |
 
-`compare.png` has eight panels:
+`compare.png` has nine panels:
 
 1. Accuracy by input length with `oracle` stopping. Grey band = training lengths, dashed line = the paper's test length.
 2. The same with `batch_confidence` stopping, the paper's rule without an oracle.
 3. The same with `example_confidence` stopping.
 4. The same with `converged` stopping: does the model show by itself that it has finished?
-5. At the paper's test length: accuracy after each loop.
-6. Same length: relative size of the state update after each loop (log axis). `converged` stopping reads an example at its first loop below the dash-dotted line (`converge_eps`); panel 6 shows the mean over the examples, the rule decides for each example.
-7. Same length: mean gate value in each loop.
-8. Training loss by step (log axis; a loss below 1e-7 is drawn at 1e-7).
+5. At the longest training length: accuracy after each loop. Does the model reach the answer at loop T(n), and does it keep it in the loops after?
+6. At the paper's test length: accuracy after each loop.
+7. Same length: relative size of the state update after each loop (log axis). `converged` stopping reads an example at its first loop below the dash-dotted line (`converge_eps`); panel 7 shows the mean over the examples, the rule decides for each example.
+8. Same length: mean gate value in each loop.
+9. Training loss by step (log axis; a loss below 1e-7 is drawn at 1e-7).
 
-Panels 5 to 7 share the loop axis; the dotted line marks T(n).
+Panel 5 has its own loop axis, because a shorter input runs fewer loops. Panels 6 to 8 share one. The dotted line marks T(n). Panel 5 is empty if the runs did not evaluate the longest training length, as in `make smoke`.
 
-A run without a `metrics.json` has not finished: it is still training, or it stopped before the end. Its training loss is a thin line in panel 8, and it is in no other panel and not in the summary. While no run of a task has finished, `compare.png` is the training loss alone.
+A run without a `metrics.json` has not finished: it is still training, or it stopped before the end. Its training loss is a thin line in panel 9, and it is in no other panel and not in the summary. While no run of a task has finished, `compare.png` is the training loss alone.
 
 `summary.png` is a heatmap with tasks as rows and gates as columns. Each cell is the accuracy at the paper's test length with `example_confidence` stopping. `summary.csv` has all four stopping rules as mean and std over seeds; `make run-all` prints it at the end.
 
@@ -245,7 +246,7 @@ What this README and the figures call "the paper's test length" is `paper_test_l
 | multiplication | 15 | 16 | 1 to 11 |
 | unique_set | 30 | 35 | 1 to 19 |
 
-At its Figure 5 lengths the paper reports an accuracy of about 1 for the loop that its confidence rule picks (our `batch_confidence`). Its Figure 4 shows the accuracy over a range of test lengths with oracle stopping; the text does not say where that range ends. Every run here also evaluates a range (`eval.lengths` in the config), which includes both lengths of the table, so panels 1 to 4 of `compare.png` and `metrics.json` have the accuracy at the Figure 5 length too. The dashed line, panels 5 to 7 and the summary use `paper_test_length`; change that one line in a task's config to use the Figure 5 length instead.
+At its Figure 5 lengths the paper reports an accuracy of about 1 for the loop that its confidence rule picks (our `batch_confidence`). Its Figure 4 shows the accuracy over a range of test lengths with oracle stopping; the text does not say where that range ends. Every run here also evaluates a range (`eval.lengths` in the config), which includes both lengths of the table, so panels 1 to 4 of `compare.png` and `metrics.json` have the accuracy at the Figure 5 length too. The dashed line, panels 6 to 8 and the summary use `paper_test_length`; change that one line in a task's config to use the Figure 5 length instead.
 
 For multiplication, the length is that of the second operand; the first has 1 or 2 digits in training and 2 at test. The paper reports that EMA helps on parity and binary_sum; it is off in the configs, as in the original ones (`ema: true` turns it on).
 
