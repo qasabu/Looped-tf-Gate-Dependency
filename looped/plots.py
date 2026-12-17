@@ -9,7 +9,8 @@ Lines are gates. A gate keeps its color in every figure. With several seeds, the
 the mean and the shaded band reaches from the lowest to the highest seed.
 
 A run without a metrics.json has not finished. Only its training loss is drawn.
-Runs shortened with --steps N are in results/steps_N/, which has the same figures.
+Runs with --steps N or --hold H are in their own folder (results/steps_N/, results/hold_H/,
+results/steps_N_hold_H/), which has the same figures. Their titles name the setting.
 """
 
 import argparse
@@ -158,6 +159,18 @@ def text_color_on(fill) -> str:
 
 # ---------------------------------------------------------------- one figure per task
 
+VARIANT_PREFIXES = ("steps_", "hold_")  # folders of runs whose training differs from the configs
+
+
+def training_note(results_root: Path) -> str:
+    """For the figure titles: what differs from the configs' training, read from the folder
+    name (steps_30000_hold_10 -> ' (training: steps 30000, hold 10)'). Empty for results/."""
+    words = results_root.name.split("_")
+    if not results_root.name.startswith(VARIANT_PREFIXES):
+        return ""
+    return " (training: " + ", ".join(f"{key} {value}" for key, value in zip(words[::2], words[1::2])) + ")"
+
+
 def plot_task(results_root: Path, task: str):
     """Write results/<task>/compare.png from all runs of the task. Returns its path, or None
     if the task has no run. While no run has finished, the figure is the training loss alone."""
@@ -171,7 +184,7 @@ def plot_task(results_root: Path, task: str):
         draw_loss(ax_loss, runs, unfinished, styles, "Training loss so far. The other panels need a finished run.")
         ax_loss.legend(handles=gate_handles(runs, unfinished, styles), loc="upper right", frameon=False,
                        fontsize=10, labelcolor=INK)
-        fig.suptitle(f"{task}: no finished run yet", x=0.02, ha="left", fontsize=14, color=INK)
+        fig.suptitle(f"{task}: no finished run yet{training_note(results_root)}", x=0.02, ha="left", fontsize=14, color=INK)
         fig.tight_layout()
         fig.savefig(path, dpi=130, facecolor="white")
         plt.close(fig)
@@ -243,7 +256,7 @@ def plot_task(results_root: Path, task: str):
                      title="Gates (line = mean over seeds, band = min to max)", title_fontsize=10,
                      alignment="left")
 
-    fig.suptitle(f"{task}: gates compared", x=0.05, ha="left", fontsize=14, color=INK)
+    fig.suptitle(f"{task}: gates compared{training_note(results_root)}", x=0.05, ha="left", fontsize=14, color=INK)
     fig.savefig(path, dpi=130, facecolor="white")
     plt.close(fig)
     return path
@@ -344,6 +357,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Rebuild all figures from the run folders.")
     parser.add_argument("--root", default="results", help="results folder (default: results)")
     root = Path(parser.parse_args().root)
-    for folder in [root, *sorted(root.glob("steps_*"))]:  # the full runs, then each set of shortened runs
+    variants = sorted(p for p in root.glob("*") if p.is_dir() and p.name.startswith(VARIANT_PREFIXES))
+    for folder in [root, *variants]:  # the configs' training first, then each other setting
         print(f"\n{folder}/")
         print_summary(plot_all(folder))

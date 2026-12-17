@@ -8,6 +8,7 @@
 #   TASKS        a comma-separated list of tasks, "all", or empty for parity only
 #   SEEDS        number of seeds
 #   STEPS        training steps, or empty for the config's value
+#   HOLD         loops after the task's own loop that are also trained, or empty for none
 #   SKIP_DONE    non-empty: do not repeat runs that already finished
 #
 # Results go to $CLUSTER_DIR/results, the job log to $CLUSTER_DIR/logs/slurm-<job id>.out.
@@ -31,6 +32,9 @@ if [ -n "${TASKS:-}" ]; then
 fi
 if [ -n "${STEPS:-}" ]; then
     options="$options --steps $STEPS"
+fi
+if [ -n "${HOLD:-}" ]; then
+    options="$options --hold $HOLD"
 fi
 if [ -n "${SKIP_DONE:-}" ]; then
     options="$options --skip-done"

@@ -1,7 +1,8 @@
 """Training loop: curriculum, AdamW, cosine learning-rate decay, optional EMA.
 
-This follows the original train.py of Fan et al. step by step. The training code never looks
-at the gate: gates are part of the model.
+This follows the original train.py of Fan et al. step by step, with one optional addition
+that is off by default: hold_loops (see loss_at_own_loop). The training code never looks at
+the gate: gates are part of the model.
 """
 
 import csv
@@ -40,13 +41,18 @@ def decay_start_step(interval: int, max_digits: int) -> int:
     return (max_digits + 1) * interval
 
 
-def loss_at_own_loop(logits, batch):
+def loss_at_own_loop(logits, batch, hold_loops: int = 0):
     """Cross-entropy on the mask positions, reading each example at its own loop n_loops[i].
-    logits: (n_loops, B, T, V)."""
+    This is the loss of Fan et al. With hold_loops > 0 the example is also read at the
+    hold_loops loops after its own, and the loss is the mean over these read-outs: the model
+    has to keep its answer. logits: (n_loops, B, T, V)."""
     examples = torch.arange(batch.x.shape[0], device=logits.device)
-    own_logits = logits[batch.n_loops - 1, examples]  # (B, T, V)
     keep = batch.mask == 1
-    return F.cross_entropy(own_logits[keep], batch.y[keep])
+    losses = []
+    for extra in range(hold_loops + 1):
+        read_logits = logits[batch.n_loops - 1 + extra, examples]  # (B, T, V)
+        losses.append(F.cross_entropy(read_logits[keep], batch.y[keep]))
+    return torch.stack(losses).mean()
 
 
 def train(model, task, cfg: dict, run_dir, device):
@@ -54,6 +60,7 @@ def train(model, task, cfg: dict, run_dir, device):
     block. Writes train_log.csv to run_dir. With cfg["ema"], the model holds the EMA weights
     when this returns."""
     steps, interval, max_digits = cfg["steps"], cfg["curriculum_interval"], cfg["max_digits"]
+    hold_loops = cfg.get("hold_loops", 0)  # 0 = the loss of Fan et al.
     decay_start = decay_start_step(interval, max_digits)
 
     model.train()
@@ -72,8 +79,8 @@ def train(model, task, cfg: dict, run_dir, device):
             lr = optimizer.param_groups[0]["lr"]
 
             # The original runs two more loops than needed; they get no gradient, so we skip them.
-            output = model(batch.x, n_loops=int(batch.n_loops.max()))
-            loss = loss_at_own_loop(output.logits, batch)
+            output = model(batch.x, n_loops=int(batch.n_loops.max()) + hold_loops)
+            loss = loss_at_own_loop(output.logits, batch, hold_loops)
             optimizer.zero_grad()
             loss.backward()
             grad_norm = torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)

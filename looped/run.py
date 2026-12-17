@@ -1,10 +1,11 @@
 """One run: train -> evaluate -> save -> refresh figures.
 
-    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--smoke]
+    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--hold H] [--smoke]
 
 The run folder results/<task>/<gate>/seed<k>/ gets config.yaml, train_log.csv, metrics.json
-and model.pt. Running the same task, gate and seed again overwrites the folder. A run shortened
-with --steps N goes to results/steps_N/<task>/<gate>/seed<k>/ instead.
+and model.pt. Running the same task, gate and seed again overwrites the folder. A run with
+--steps N or --hold H goes to its own folder instead: results/steps_N/, results/hold_H/ or
+results/steps_N_hold_H/, each with the same layout.
 """
 
 import argparse
@@ -28,31 +29,38 @@ CONFIG_DIR = Path(__file__).parent.parent / "configs"
 WANDB_PROJECT = "looped-tf-gates"  # override with the environment variable WANDB_PROJECT
 
 
-def load_config(task: str, steps: int | None = None, smoke: bool = False) -> dict:
+def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: int | None = None) -> dict:
     """Read configs/<task>.yaml and apply the command-line overrides."""
     config = yaml.safe_load((CONFIG_DIR / f"{task}.yaml").read_text())
     if steps is not None:
         config["train"]["steps"] = steps
+    # Not in the paper: also train on the `hold` loops after the task's own loop (see train.py).
+    # It is an option of the run and not a line in the config files, so that such a run always
+    # goes to its own results folder.
+    config["train"]["hold_loops"] = hold or 0
     if smoke:  # a quick end-to-end test of the code, not a result
         config["train"]["steps"] = 50
         config["eval"].update(lengths=[1, 6], paper_test_length=6, n_samples=32)
     return config
 
 
-def results_root(smoke: bool = False, steps: int | None = None) -> Path:
-    """The folder that holds the runs and their figures. Runs shortened with --steps have their
-    own folder, so they never overwrite a full run and never share a figure with one."""
+def results_root(smoke: bool = False, steps: int | None = None, hold: int | None = None) -> Path:
+    """The folder that holds the runs and their figures. Runs with --steps or --hold have their
+    own folder, so they never overwrite a run with the paper's training and never share a
+    figure with one."""
     if smoke:
         return Path("results_smoke")
-    return Path("results") / f"steps_{steps}" if steps else Path("results")
+    variant = "_".join(([f"steps_{steps}"] if steps else []) + ([f"hold_{hold}"] if hold else []))
+    return Path("results") / variant if variant else Path("results")
 
 
-def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool = False) -> dict:
+def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool = False,
+        hold: int | None = None) -> dict:
     """Train and evaluate one model. Returns the content of metrics.json."""
-    config = load_config(task, steps, smoke)
+    config = load_config(task, steps, smoke, hold)
     config["gate"], config["seed"] = gate, seed
 
-    root = results_root(smoke, steps)
+    root = results_root(smoke, steps, hold)
     run_dir = root / task / gate / f"seed{seed}"
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True)
@@ -93,6 +101,7 @@ if __name__ == "__main__":
     parser.add_argument("--gate", required=True, choices=available_gates())
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--steps", type=int, default=None, help="override the config's number of training steps")
+    parser.add_argument("--hold", type=int, default=None, help="also train on this many loops after the task's own loop")
     parser.add_argument("--smoke", action="store_true", help="50 steps on CPU, small evaluation, output in results_smoke/")
     args = parser.parse_args()
-    run(args.task, args.gate, args.seed, args.steps, args.smoke)
+    run(args.task, args.gate, args.seed, args.steps, args.smoke, args.hold)

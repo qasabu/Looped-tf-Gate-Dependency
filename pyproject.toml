@@ -37,3 +37,4 @@ explicit = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+filterwarnings = ["ignore::DeprecationWarning:wandb.*"]  # wandb is imported by looped.train
