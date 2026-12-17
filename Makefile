@@ -25,6 +25,10 @@ STEPS ?=
 # HOLD is not in the paper: the answer must also be right in the HOLD loops after the task's own
 # loop. These runs go to results/hold_<HOLD>/ (or results/steps_<STEPS>_hold_<HOLD>/).
 HOLD ?=
+# STOP is not in the paper either: the gate is trained to stay open up to the task's own loop and
+# to close after it, and every training step runs STOP more loops. It needs a gate (not "none").
+# These runs go to results/stop_<STOP>/ (or results/steps_<STEPS>_stop_<STOP>/).
+STOP ?=
 # SKIP_DONE=1 continues an interrupted sweep: runs that already finished are not repeated.
 SKIP_DONE ?=
 
@@ -40,10 +44,10 @@ list-gates:
 
 # Without GATE a menu asks for the gate, and for the task unless TASK is set. TASK=all runs all six.
 run-gate:
-	$(PYTHON) -m looped.cli run-gate $(if $(GATE),--gate $(GATE)) $(if $(TASK),--tasks $(TASK)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(HOLD),--hold $(HOLD)) $(if $(SKIP_DONE),--skip-done)
+	$(PYTHON) -m looped.cli run-gate $(if $(GATE),--gate $(GATE)) $(if $(TASK),--tasks $(TASK)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(HOLD),--hold $(HOLD)) $(if $(STOP),--stop $(STOP)) $(if $(SKIP_DONE),--skip-done)
 
 run-all:
-	$(PYTHON) -m looped.cli run-all $(if $(TASKS),--tasks $(TASKS)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(HOLD),--hold $(HOLD)) $(if $(SKIP_DONE),--skip-done)
+	$(PYTHON) -m looped.cli run-all $(if $(TASKS),--tasks $(TASKS)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(HOLD),--hold $(HOLD)) $(if $(STOP),--stop $(STOP)) $(if $(SKIP_DONE),--skip-done)
 
 # Gate "none" with exactly the paper's settings: on parity, or on all six tasks with TASKS=all.
 reproduce:
@@ -84,13 +88,13 @@ cluster-setup: cluster-check
 
 # Pull the latest code and queue one job that runs the chosen configs one after another.
 # Same variables as run-gate and run-all: GATE (empty = every gate), TASKS (empty = parity), SEEDS,
-# STEPS, HOLD, SKIP_DONE; plus TIME.
+# STEPS, HOLD, STOP, SKIP_DONE; plus TIME.
 # No CPU or memory request: the cluster assigns both per GPU and rejects a job that sets --cpus-per-task.
 cluster-run: cluster-check
 	@test -z "$$(git log --oneline @{upstream}..HEAD)" \
 		|| { echo "You have commits that are not pushed. The cluster only sees pushed code: run git push first."; exit 1; }
 	$(CLUSTER_SSH) 'set -e; cd $(CLUSTER_DIR) && git pull --ff-only && mkdir -p logs && \
-		CLUSTER_DIR=$(CLUSTER_DIR) GATE=$(GATE) TASKS=$(TASKS) SEEDS=$(SEEDS) STEPS=$(STEPS) HOLD=$(HOLD) SKIP_DONE=$(SKIP_DONE) \
+		CLUSTER_DIR=$(CLUSTER_DIR) GATE=$(GATE) TASKS=$(TASKS) SEEDS=$(SEEDS) STEPS=$(STEPS) HOLD=$(HOLD) STOP=$(STOP) SKIP_DONE=$(SKIP_DONE) \
 		sbatch --account=$(CLUSTER_ACCOUNT) --time=$(TIME) --gpus=$(CLUSTER_GPU):1 \
 			--job-name=looped --output=logs/slurm-%j.out cluster/job.sh'
 

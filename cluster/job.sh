@@ -9,6 +9,7 @@
 #   SEEDS        number of seeds
 #   STEPS        training steps, or empty for the config's value
 #   HOLD         loops after the task's own loop that are also trained, or empty for none
+#   STOP         extra loops in which the gate is trained to stay closed, or empty for no stop loss
 #   SKIP_DONE    non-empty: do not repeat runs that already finished
 #
 # Results go to $CLUSTER_DIR/results, the job log to $CLUSTER_DIR/logs/slurm-<job id>.out.
@@ -35,6 +36,9 @@ if [ -n "${STEPS:-}" ]; then
 fi
 if [ -n "${HOLD:-}" ]; then
     options="$options --hold $HOLD"
+fi
+if [ -n "${STOP:-}" ]; then
+    options="$options --stop $STOP"
 fi
 if [ -n "${SKIP_DONE:-}" ]; then
     options="$options --skip-done"

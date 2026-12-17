@@ -18,7 +18,8 @@ from looped.gates import build_gate
 class LoopOutput:
     logits: torch.Tensor  # (n_loops, B, T, V) read-out after every loop
     update: torch.Tensor  # (n_loops, B, T)    relative size of the state change; NaN at loop 0
-    gate: torch.Tensor    # (n_loops, B, T)    mean gate value over features; 1.0 without a gate
+    gate: torch.Tensor    # (n_loops, B, T)    mean gate value over features; 1.0 without a gate.
+    #                                           It keeps its gradient for the optional stop loss.
 
 
 class LoopedTransformer(nn.Module):
@@ -52,14 +53,14 @@ class LoopedTransformer(nn.Module):
             h_new = proposal if z is None else (1 - z) * h + z * proposal
 
             logits.append(self.read_out(h_new))
-            with torch.no_grad():  # the two diagnostics below are never trained on
+            if z is None:
+                gate.append(torch.ones(h.shape[:2], device=h.device))
+            else:
+                gate.append(z.mean(dim=-1).expand(h.shape[:2]))
+            with torch.no_grad():  # the update size is a diagnostic and is never trained on
                 if k == 0:  # h is zero, so the relative update is undefined
                     update.append(torch.full(h.shape[:2], float("nan"), device=h.device))
                 else:
                     update.append((h_new - h).norm(dim=-1) / (h.norm(dim=-1) + 1e-6))
-                if z is None:
-                    gate.append(torch.ones(h.shape[:2], device=h.device))
-                else:
-                    gate.append(z.mean(dim=-1).expand(h.shape[:2]))
             h = h_new
         return LoopOutput(torch.stack(logits), torch.stack(update), torch.stack(gate))

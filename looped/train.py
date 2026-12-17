@@ -1,8 +1,9 @@
 """Training loop: curriculum, AdamW, cosine learning-rate decay, optional EMA.
 
-This follows the original train.py of Fan et al. step by step, with one optional addition
-that is off by default: hold_loops (see loss_at_own_loop). The training code never looks at
-the gate: gates are part of the model.
+This follows the original train.py of Fan et al. step by step, with two optional additions
+that are off by default: hold_loops (see loss_at_own_loop) and stop_loops (see stop_loss).
+The training code never looks inside a gate: gates are part of the model. The stop loss
+only reads the gate values the model returns.
 """
 
 import csv
@@ -15,6 +16,7 @@ import wandb
 LOG_EVERY = 100
 EMA_DECAY = 0.9999
 GRAD_CLIP = 1.0
+STOP_WEIGHT = 1.0  # the loss with stop_loops is: loss at the own loop + STOP_WEIGHT * stop loss
 
 
 def set_seed(seed: int):
@@ -55,12 +57,26 @@ def loss_at_own_loop(logits, batch, hold_loops: int = 0):
     return torch.stack(losses).mean()
 
 
+def stop_loss(gate, batch):
+    """Binary cross-entropy between the gate and its target on the mask positions. The target
+    is open (1) in the loops up to the example's own loop n_loops[i] and closed (0) in every
+    later loop: the rows that hold the answer take the block's proposals until the answer is
+    there, and are frozen after it. gate: (n_loops, B, T), the mean gate value of each row."""
+    loops = torch.arange(1, gate.shape[0] + 1, device=gate.device)
+    target = (loops[:, None] <= batch.n_loops[None, :]).float()   # (n_loops, B)
+    target = target[:, :, None].expand_as(gate)
+    keep = (batch.mask == 1).expand_as(gate)
+    return F.binary_cross_entropy(gate[keep], target[keep])
+
+
 def train(model, task, cfg: dict, run_dir, device):
     """Train `model` in place on `task` (a module from looped.tasks). cfg is the config's `train`
     block. Writes train_log.csv to run_dir. With cfg["ema"], the model holds the EMA weights
     when this returns."""
     steps, interval, max_digits = cfg["steps"], cfg["curriculum_interval"], cfg["max_digits"]
     hold_loops = cfg.get("hold_loops", 0)  # 0 = the loss of Fan et al.
+    stop_loops = cfg.get("stop_loops", 0)  # 0 = no stop loss
+    extra_loops = max(hold_loops, stop_loops)
     decay_start = decay_start_step(interval, max_digits)
 
     model.train()
@@ -71,7 +87,8 @@ def train(model, task, cfg: dict, run_dir, device):
 
     with open(run_dir / "train_log.csv", "w", newline="") as log_file:
         log = csv.writer(log_file)
-        log.writerow(["step", "loss", "max_digits", "lr"])
+        # With the stop loss, "loss" is the sum and two more columns hold its parts.
+        log.writerow(["step", "loss", "max_digits", "lr"] + (["answer_loss", "stop_loss"] if stop_loops else []))
 
         for step in range(steps):
             current_max = max_digits_at(step, interval, max_digits)
@@ -79,8 +96,13 @@ def train(model, task, cfg: dict, run_dir, device):
             lr = optimizer.param_groups[0]["lr"]
 
             # The original runs two more loops than needed; they get no gradient, so we skip them.
-            output = model(batch.x, n_loops=int(batch.n_loops.max()) + hold_loops)
+            output = model(batch.x, n_loops=int(batch.n_loops.max()) + extra_loops)
             loss = loss_at_own_loop(output.logits, batch, hold_loops)
+            if stop_loops:
+                if not output.gate.requires_grad:
+                    raise ValueError("The stop loss trains a gate to close, and this model has no gate to train.")
+                answer_loss, gate_loss = loss, stop_loss(output.gate, batch)
+                loss = answer_loss + STOP_WEIGHT * gate_loss
             optimizer.zero_grad()
             loss.backward()
             grad_norm = torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
@@ -97,12 +119,14 @@ def train(model, task, cfg: dict, run_dir, device):
                                 average.mul_(EMA_DECAY).add_(p, alpha=1 - EMA_DECAY)
 
             if step % LOG_EVERY == 0:
-                log.writerow([step, f"{loss.item():.6e}", current_max, f"{lr:.6e}"])
+                parts = {"answer_loss": answer_loss.item(), "stop_loss": gate_loss.item()} if stop_loops else {}
+                log.writerow([step, f"{loss.item():.6e}", current_max, f"{lr:.6e}"] + [f"{v:.6e}" for v in parts.values()])
                 log_file.flush()
-                print(f"step {step:6d}  loss {loss.item():.4f}  max_digits {current_max:2d}  lr {lr:.2e}", flush=True)
+                print(f"step {step:6d}  loss {loss.item():.4f}  max_digits {current_max:2d}  lr {lr:.2e}"
+                      + "".join(f"  {name} {value:.4f}" for name, value in parts.items()), flush=True)
                 if wandb.run is not None:
                     wandb.log({"loss": loss.item(), "lr": lr, "max_digits": current_max,
-                               "grad_norm": grad_norm.item()}, step=step)
+                               "grad_norm": grad_norm.item(), **parts}, step=step)
 
     if ema is not None:
         with torch.no_grad():

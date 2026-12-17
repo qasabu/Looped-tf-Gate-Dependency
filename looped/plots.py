@@ -9,8 +9,9 @@ Lines are gates. A gate keeps its color in every figure. With several seeds, the
 the mean and the shaded band reaches from the lowest to the highest seed.
 
 A run without a metrics.json has not finished. Only its training loss is drawn.
-Runs with --steps N or --hold H are in their own folder (results/steps_N/, results/hold_H/,
-results/steps_N_hold_H/), which has the same figures. Their titles name the setting.
+Runs with --steps N, --hold H or --stop S are in their own folder (results/steps_N/,
+results/hold_H/, results/stop_S/, or a combination such as results/steps_N_stop_S/), which
+has the same figures. Their titles name the setting.
 """
 
 import argparse
@@ -163,7 +164,7 @@ def text_color_on(fill) -> str:
 
 # ---------------------------------------------------------------- one figure per task
 
-VARIANT_PREFIXES = ("steps_", "hold_")  # folders of runs whose training differs from the configs
+VARIANT_PREFIXES = ("steps_", "hold_", "stop_")  # folders of runs whose training differs from the configs
 
 
 def training_note(results_root: Path) -> str:
