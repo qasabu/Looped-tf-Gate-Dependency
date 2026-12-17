@@ -226,16 +226,20 @@ Things to know:
 
 ## Reproduction reference
 
-`make reproduce` trains the gate `none` on parity with the paper's settings and prints its accuracy next to the paper's; `make reproduce TASKS=all` does this for all six tasks. Fan et al. report near 100% exact-match accuracy with oracle stopping at these test lengths, after training on the lengths in the last column:
+`make reproduce` trains the gate `none` on parity with the paper's settings and prints its accuracy at the test length next to the paper's reference (near 100%); `make reproduce TASKS=all` does this for all six tasks.
 
-| task | paper's test length | training lengths |
-|---|---|---|
-| parity | 40 | 1 to 20 |
-| copy | 30 | 1 to 19 |
-| addition | 30 | 1 to 19 |
-| binary_sum | 24 | 1 to 19 |
-| multiplication | 15 | 1 to 11 |
-| unique_set | 30 | 1 to 19 |
+What this README and the figures call "the paper's test length" is `paper_test_length` in `configs/<task>.yaml`. It is the test length of the code that Fan et al. released (`test_len` in their config files). The paper itself names one test length per task in its Figure 5, and for copy, multiplication and unique_set that length is longer:
+
+| task | test length used here (released code) | test length in the paper's Figure 5 | training lengths |
+|---|---|---|---|
+| parity | 40 | 40 | 1 to 20 |
+| copy | 30 | 35 | 1 to 19 |
+| addition | 30 | 30 | 1 to 19 |
+| binary_sum | 24 | 24 | 1 to 19 |
+| multiplication | 15 | 16 | 1 to 11 |
+| unique_set | 30 | 35 | 1 to 19 |
+
+At its Figure 5 lengths the paper reports an accuracy of about 1 for the loop that its confidence rule picks (our `batch_confidence`). Its Figure 4 shows the accuracy over a range of test lengths with oracle stopping; the text does not say where that range ends. Every run here also evaluates a range (`eval.lengths` in the config), which includes both lengths of the table, so panels 1 to 3 of `compare.png` and `metrics.json` have the accuracy at the Figure 5 length too. The dashed line, panels 4 to 6 and the summary use `paper_test_length`; change that one line in a task's config to use the Figure 5 length instead.
 
 For multiplication, the length is that of the second operand; the first has 1 or 2 digits in training and 2 at test. The paper reports that EMA helps on parity and binary_sum; it is off in the configs, as in the original ones (`ema: true` turns it on).
 
