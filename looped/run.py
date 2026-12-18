@@ -1,12 +1,12 @@
 """One run: train -> evaluate -> save -> refresh figures.
 
-    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--hold H] [--stop S] [--smoke]
+    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--hold H] [--stop S] [--window W] [--smoke]
 
 The run folder results/<task>/<gate>/seed<k>/ gets config.yaml, train_log.csv, metrics.json
 and model.pt. Running the same task, gate and seed again overwrites the folder. A run with
---steps N, --hold H or --stop S goes to its own folder instead: results/steps_N/,
-results/hold_H/, results/stop_S/ or a combination such as results/steps_N_stop_S/, each
-with the same layout.
+--steps N, --hold H, --stop S or --window W goes to its own folder instead: results/steps_N/,
+results/hold_H/, results/stop_S/, results/window_W/ or a combination such as
+results/steps_N_stop_S/, each with the same layout.
 """
 
 import argparse
@@ -31,7 +31,7 @@ WANDB_PROJECT = "looped-tf-gates"  # override with the environment variable WAND
 
 
 def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: int | None = None,
-                stop: int | None = None) -> dict:
+                stop: int | None = None, window: int | None = None) -> dict:
     """Read configs/<task>.yaml and apply the command-line overrides."""
     config = yaml.safe_load((CONFIG_DIR / f"{task}.yaml").read_text())
     if steps is not None:
@@ -42,6 +42,8 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: 
     # to its own results folder.
     config["train"]["hold_loops"] = hold or 0
     config["train"]["stop_loops"] = stop or 0
+    if window:  # not in the paper either: attention reaches only the nearest rows (see block.py)
+        config["model"]["window"] = window
     if smoke:  # a quick end-to-end test of the code, not a result
         config["train"]["steps"] = 50
         config["eval"].update(lengths=[1, 6], paper_test_length=6, n_samples=32)
@@ -49,26 +51,26 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: 
 
 
 def results_root(smoke: bool = False, steps: int | None = None, hold: int | None = None,
-                 stop: int | None = None) -> Path:
-    """The folder that holds the runs and their figures. Runs with --steps, --hold or --stop
-    have their own folder, so they never overwrite a run with the paper's training and never
-    share a figure with one."""
+                 stop: int | None = None, window: int | None = None) -> Path:
+    """The folder that holds the runs and their figures. Runs with --steps, --hold, --stop or
+    --window have their own folder, so they never overwrite a run with the paper's training and
+    never share compare.png with one."""
     if smoke:
         return Path("results_smoke")
-    settings = {"steps": steps, "hold": hold, "stop": stop}
+    settings = {"steps": steps, "hold": hold, "stop": stop, "window": window}
     variant = "_".join(f"{name}_{value}" for name, value in settings.items() if value)
     return Path("results") / variant if variant else Path("results")
 
 
 def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool = False,
-        hold: int | None = None, stop: int | None = None) -> dict:
+        hold: int | None = None, stop: int | None = None, window: int | None = None) -> dict:
     """Train and evaluate one model. Returns the content of metrics.json."""
     if stop and gate == "none":
         raise SystemExit("--stop trains a gate to close, and the gate 'none' has nothing to train. Choose another gate.")
-    config = load_config(task, steps, smoke, hold, stop)
+    config = load_config(task, steps, smoke, hold, stop, window)
     config["gate"], config["seed"] = gate, seed
 
-    root = results_root(smoke, steps, hold, stop)
+    root = results_root(smoke, steps, hold, stop, window)
     run_dir = root / task / gate / f"seed{seed}"
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True)

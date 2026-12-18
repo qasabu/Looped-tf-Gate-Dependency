@@ -10,13 +10,14 @@ Lines are gates. A gate keeps its color in every figure. With several seeds, the
 the mean and the shaded band reaches from the lowest to the highest seed.
 
 A run without a metrics.json has not finished. Only its training loss is drawn.
-Runs with --steps N, --hold H or --stop S are in their own folder (results/steps_N/,
-results/hold_H/, results/stop_S/, or a combination such as results/steps_N_stop_S/), which
-has the same figures. Their titles name the setting.
+Runs with --steps N, --hold H, --stop S or --window W are in their own folder (results/steps_N/,
+results/hold_H/, results/stop_S/, results/window_W/, or a combination such as
+results/steps_N_stop_S/), which has the same figures. Their titles name the setting.
 
 compare.png never mixes folders. compare_all.png does: it has all runs with the same number of
-training steps, whatever their loss setting (--hold, --stop). It is written only if at least
-two folders have such runs, into the folder without a loss setting (results/ or results/steps_N/).
+training steps, whatever their loss setting (--hold, --stop) and attention window (--window).
+It is written only if at least two folders have such runs, into the folder that has only the
+number of steps in its name (results/ or results/steps_N/).
 """
 
 import argparse
@@ -57,7 +58,7 @@ EXTRA_COLORS = ["#008a17", "#6a4ce2", "#ec4647"]  # green, violet, red: for gate
 INK, INK_SECONDARY, GRID, AXIS, TRAIN_BAND = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#efefef"
 HEATMAP = LinearSegmentedColormap.from_list("blue", ["#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e"])
 LOSS_FLOOR = 1e-7  # the loss axis is logarithmic and cannot show zero: lower values are drawn here
-VARIANT_PREFIXES = ("steps_", "hold_", "stop_")  # folders of runs whose training differs from the configs
+VARIANT_PREFIXES = ("steps_", "hold_", "stop_", "window_")  # folders of runs that differ from the configs
 # compare_all.png: the line style is the loss setting. Solid = the paper's loss, then in this order.
 PAPER_LOSS = "paper's loss"
 LOSS_LINESTYLES = ["--", "-.", ":", (0, (5, 1, 1, 1, 1, 1))]
@@ -110,16 +111,26 @@ def result_folders(results_root: Path) -> list:
     return [top] + sorted(folder for folder in top.glob("*") if folder.is_dir() and settings_of(folder))
 
 
+def model_name(gate: str, settings: dict) -> str:
+    """The gate, or the gate with its attention window ("none, window 2"). A window changes
+    the block, so compare_all.png draws such a run as a model of its own."""
+    return f"{gate}, window {settings['window']}" if "window" in settings else gate
+
+
 def gate_styles(results_root: Path) -> dict:
     """{gate: (color, linestyle)} in plotting order, for every gate that has a run in any
     result folder: a gate has the same color in every figure. The initial gates have fixed
-    colors; other gates take the extra colors by sorted name."""
-    found = {path.parent.parent.name for folder in result_folders(results_root)
-             for path in folder.glob("*/*/seed*/train_log.csv")}
-    styles = {gate: (color, "-") for gate, color in GATE_COLORS.items() if gate in found}
-    for i, gate in enumerate(sorted(found - set(GATE_COLORS))):
+    colors; other gates take the extra colors by sorted name. After them come the gates with
+    an attention window, under their model_name, for compare_all.png."""
+    gates, with_window = set(), set()
+    for folder in result_folders(results_root):
+        for path in folder.glob("*/*/seed*/train_log.csv"):
+            gates.add(path.parent.parent.name)
+            with_window.add(model_name(path.parent.parent.name, settings_of(folder)))
+    styles = {gate: (color, "-") for gate, color in GATE_COLORS.items() if gate in gates}
+    for i, name in enumerate(sorted(gates - set(GATE_COLORS)) + sorted(with_window - gates)):
         # After the extra colors are used up, they repeat with a dashed line.
-        styles[gate] = (EXTRA_COLORS[i % len(EXTRA_COLORS)], "-" if i < len(EXTRA_COLORS) else "--")
+        styles[name] = (EXTRA_COLORS[i % len(EXTRA_COLORS)], "-" if i < len(EXTRA_COLORS) else "--")
     return styles
 
 
@@ -207,34 +218,43 @@ def plot_task(results_root: Path, task: str):
                         runs, unfinished, gate_styles(results_root))
 
 
+def loss_setting(settings: dict) -> str:
+    """The loss a folder's runs were trained with: "hold 10", "stop 10", or the paper's loss."""
+    return ", ".join(f"{key} {value}" for key, value in settings.items() if key in ("hold", "stop")) or PAPER_LOSS
+
+
 def plot_task_all(results_root: Path, task: str):
     """Write compare_all.png: the panels of compare.png with the task's runs from every folder
-    that has the same number of training steps as results_root, whatever the loss setting.
-    A line is a gate with one loss setting: the color is the gate, the line style the loss
-    setting. The figure goes to the folder without a loss setting (results/ or results/steps_N/).
-    Returns its path, or None if fewer than two folders have a run: compare.png shows all then."""
+    that has the same number of training steps as results_root, whatever the loss setting and
+    the attention window. A line is a model with one loss setting: the color is the model (a
+    gate, or a gate with a window), the line style the loss setting. The figure goes to the
+    folder that has only the steps in its name (results/ or results/steps_N/). Returns its
+    path, or None if fewer than two folders have a run: compare.png shows all then."""
     steps = settings_of(results_root).get("steps")
     folders = result_folders(results_root)
     members = [folder for folder in folders if settings_of(folder).get("steps") == steps
                and any((folder / task).glob("*/seed*/train_log.csv"))]
     if len(members) < 2:
         return None
-    # The loss setting of a folder is its name without the steps: "hold 10", "stop 10", or the paper's loss.
-    losses = [", ".join(f"{key} {value}" for key, value in settings_of(folder).items() if key != "steps") or PAPER_LOSS
-              for folder in members]
+    losses = list(dict.fromkeys(loss_setting(settings_of(folder)) for folder in members))  # each once, in order
     others = [loss for loss in losses if loss != PAPER_LOSS]
     linestyles = {PAPER_LOSS: "-", **{loss: LOSS_LINESTYLES[i % len(LOSS_LINESTYLES)] for i, loss in enumerate(others)}}
-    loaded = [(loss, load_runs(folder / task), load_unfinished(folder / task)) for loss, folder in zip(losses, members)]
+    lines = []  # (model, loss setting, finished runs, unfinished logs)
+    for folder in members:
+        settings, finished, logs = settings_of(folder), load_runs(folder / task), load_unfinished(folder / task)
+        for gate in set(finished) | set(logs):
+            lines.append((model_name(gate, settings), loss_setting(settings), finished.get(gate), logs.get(gate)))
+    colors = gate_styles(results_root)
+    models = list(colors)
+    lines.sort(key=lambda line: (models.index(line[0]), losses.index(line[1])))
     runs, unfinished, styles = {}, {}, {}
-    for gate, (color, _) in gate_styles(results_root).items():
-        for loss, finished, logs in loaded:
-            name = f"{gate}, {loss}"
-            if gate in finished:
-                runs[name] = finished[gate]
-            if gate in logs:
-                unfinished[name] = logs[gate]
-            if gate in finished or gate in logs:
-                styles[name] = (color, linestyles[loss])
+    for model, loss, finished, logs in lines:
+        name = f"{model}, {loss}"
+        styles[name] = (colors[model][0], linestyles[loss])
+        if finished:
+            runs[name] = finished
+        if logs:
+            unfinished[name] = logs
     base = folders[0] / f"steps_{steps}" if steps else folders[0]
     (base / task).mkdir(parents=True, exist_ok=True)
     return draw_compare(base / task / "compare_all.png", task, training_note(base), runs, unfinished, styles,
@@ -243,7 +263,7 @@ def plot_task_all(results_root: Path, task: str):
 
 def draw_compare(path: Path, task: str, note: str, runs: dict, unfinished: dict, styles: dict, mixed_losses=False):
     """Draw the nine panels and write them to path. runs, unfinished and styles have one entry
-    for each line of the figure: a gate, or with mixed_losses a gate with its loss setting.
+    for each line of the figure: a gate, or with mixed_losses a model with its loss setting.
     While no run has finished, the figure is the training loss alone. Returns path."""
     if not runs:
         fig, ax_loss = plt.subplots(figsize=(8, 4.8))
@@ -345,12 +365,12 @@ def draw_compare(path: Path, task: str, note: str, runs: dict, unfinished: dict,
     ]
     if unfinished:
         handles.append(Line2D([], [], color=INK_SECONDARY, linewidth=1, label="thin line in panel 9: an unfinished run"))
-    lines = "Gate, loss setting" if mixed_losses else "Gates"
+    lines = "Model, loss setting" if mixed_losses else "Gates"
     ax_legend.legend(handles=handles, loc="upper left", frameon=False, fontsize=10, labelcolor=INK,
                      title=f"{lines} (line = mean over seeds, band = min to max)", title_fontsize=10,
                      alignment="left")
 
-    compared = "gates and loss settings" if mixed_losses else "gates"
+    compared = "models and loss settings" if mixed_losses else "gates"
     fig.suptitle(f"{task}: {compared} compared{note}", x=0.05, ha="left", fontsize=14, color=INK)
     fig.savefig(path, dpi=130, facecolor="white")
     plt.close(fig)

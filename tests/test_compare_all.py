@@ -20,6 +20,7 @@ def test_compare_all_groups_folders_by_training_steps(tmp_path, monkeypatch):
                 "steps_50/parity/none/seed0",
                 "steps_50_hold_2/parity/none/seed0",
                 "steps_50_stop_2/parity/stop/seed0",
+                "steps_50_hold_2_window_2/parity/none/seed0",
                 "steps_70_stop_2/parity/stop/seed0"]:   # other steps: never in the figure of steps_50
         fake_run(tmp_path / run)
     drawn = {}
@@ -30,11 +31,11 @@ def test_compare_all_groups_folders_by_training_steps(tmp_path, monkeypatch):
     path = plots.plot_task_all(tmp_path / "steps_50_stop_2", "parity")
     assert path == tmp_path / "steps_50" / "parity" / "compare_all.png"
     assert drawn["note"] == " (training: steps 50)"
-    assert list(drawn["runs"]) == ["none, paper's loss", "none, hold 2", "stop, stop 2"]
-    # The color is the gate, the line style is the loss setting.
-    blue, green = plots.GATE_COLORS["none"], plots.EXTRA_COLORS[0]
+    assert list(drawn["runs"]) == ["none, paper's loss", "none, hold 2", "stop, stop 2", "none, window 2, hold 2"]
+    # The color is the model (a gate, or a gate with an attention window), the line style is the loss setting.
+    blue, green, violet = plots.GATE_COLORS["none"], plots.EXTRA_COLORS[0], plots.EXTRA_COLORS[1]
     assert drawn["styles"] == {"none, paper's loss": (blue, "-"), "none, hold 2": (blue, "--"),
-                               "stop, stop 2": (green, "-.")}
+                               "stop, stop 2": (green, "-."), "none, window 2, hold 2": (violet, "--")}
 
     # With one folder only, compare.png already shows everything.
     assert plots.plot_task_all(tmp_path, "parity") is None
