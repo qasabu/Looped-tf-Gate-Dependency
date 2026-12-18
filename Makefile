@@ -15,8 +15,8 @@ endif
 PYTHON := uv run --extra $(EXTRA) python
 
 GATE ?=
-# Without TASK or TASKS every command runs parity only. Name other tasks to run them
-# (TASKS=copy,addition), or TASKS=all for all six: about 17 GPU hours per gate.
+# Without TASK or TASKS every local command runs parity only. Name other tasks to run them
+# (TASKS=copy,addition), or TASKS=all for all six. cluster-run needs TASK, exactly one task.
 TASK ?=
 TASKS ?=
 SEEDS ?= 1
@@ -72,6 +72,11 @@ TIME ?= 04:00:00
 CLUSTER_SSH = ssh $(CLUSTER_USER)@$(CLUSTER_HOST)
 # The clone URL of this repo, as https so the cluster needs no GitHub key for a public fork.
 REPO_URL = $(shell git remote get-url origin | sed -E 's|^git@github.com:|https://github.com/|')
+# The branch you are on and its last commit: cluster-run has the cluster run exactly this.
+BRANCH = $(shell git rev-parse --abbrev-ref HEAD)
+COMMIT = $(shell git rev-parse HEAD)
+# The tasks, one config each. cluster-run takes exactly one of them in TASK.
+TASK_NAMES = $(basename $(notdir $(wildcard configs/*.yaml)))
 
 cluster-check:
 	@test -f cluster/config.env || { echo "Copy cluster/config.example.env to cluster/config.env and fill it in."; exit 1; }
@@ -86,15 +91,41 @@ cluster-setup: cluster-check
 		test -d $(CLUSTER_DIR)/.git || git clone $(REPO_URL) $(CLUSTER_DIR); \
 		cd $(CLUSTER_DIR) && git pull --ff-only && uv sync --extra cu130'
 
-# Pull the latest code and queue one job that runs the chosen configs one after another.
-# Same variables as run-gate and run-all: GATE (empty = every gate), TASKS (empty = parity), SEEDS,
-# STEPS, HOLD, STOP, SKIP_DONE; plus TIME.
+# Queue one job that trains one task: the gate in GATE, or every gate one after another.
+# TASK is required and names exactly one task, so that no job spends GPU hours on every task
+# by accident. To run several tasks, queue one job per task.
+# The cluster runs the branch you are on, at your last pushed commit. A job reads gates and configs
+# while it runs, so the cluster's code is not changed while one of your jobs runs or waits on other code.
+# Other variables: GATE (empty = every gate), SEEDS, STEPS, HOLD, STOP, SKIP_DONE; plus TIME.
 # No CPU or memory request: the cluster assigns both per GPU and rejects a job that sets --cpus-per-task.
 cluster-run: cluster-check
-	@test -z "$$(git log --oneline @{upstream}..HEAD)" \
-		|| { echo "You have commits that are not pushed. The cluster only sees pushed code: run git push first."; exit 1; }
-	$(CLUSTER_SSH) 'set -e; cd $(CLUSTER_DIR) && git pull --ff-only && mkdir -p logs && \
-		CLUSTER_DIR=$(CLUSTER_DIR) GATE=$(GATE) TASKS=$(TASKS) SEEDS=$(SEEDS) STEPS=$(STEPS) HOLD=$(HOLD) STOP=$(STOP) SKIP_DONE=$(SKIP_DONE) \
+	@test "$(words $(TASK))" = 1 -a -n "$(filter $(TASK),$(TASK_NAMES))" || { \
+		echo "make cluster-run needs TASK= with exactly one task: $(TASK_NAMES)"; \
+		echo "A job trains one task; queue one job per task. For example: make cluster-run TASK=parity GATE=none"; \
+		exit 1; }
+	@test "$(BRANCH)" != HEAD \
+		|| { echo "You are on no branch. Switch to the branch the cluster should run: git switch <branch>"; exit 1; }
+	@git rev-parse -q --verify refs/remotes/origin/$(BRANCH) >/dev/null \
+		|| { echo "Branch $(BRANCH) is not on GitHub, and the cluster only sees GitHub. Run: git push -u origin $(BRANCH)"; exit 1; }
+	@test -z "$$(git log --oneline origin/$(BRANCH)..HEAD)" \
+		|| { echo "Branch $(BRANCH) has commits that are not pushed. The cluster only sees pushed code: run git push first."; exit 1; }
+	@test -z "$$(git status --porcelain)" \
+		|| echo "Note: your uncommitted changes stay on this machine. The cluster runs your last pushed commit."
+	$(CLUSTER_SSH) 'set -e; cd $(CLUSTER_DIR); git fetch -q origin; \
+		test "$$(git rev-parse origin/$(BRANCH))" = $(COMMIT) \
+			|| { echo "On GitHub, $(BRANCH) is not at your last commit. Run git pull, then make cluster-run again."; exit 1; }; \
+		jobs=$$(squeue -h -u $(CLUSTER_USER) -n looped -o %i | xargs); \
+		if [ "$$(git rev-parse HEAD)" != $(COMMIT) ] && [ -n "$$jobs" ]; then \
+			echo "Your jobs $$jobs run or wait on the code the cluster has now: $$(git log -1 --format="%h %s")"; \
+			echo "Changing the code would change it under them. Queue this when they are done (make cluster-status),"; \
+			echo "or cancel them on the cluster with scancel <job id>."; exit 1; fi; \
+		test -z "$$(git status --porcelain --untracked-files=no)" \
+			|| { echo "Files in $(CLUSTER_DIR) were changed on the cluster:"; git status --short --untracked-files=no; \
+			     echo "The cluster runs code from GitHub only. Undo the changes there (git restore .), then try again."; exit 1; }; \
+		git switch -q -C $(BRANCH) origin/$(BRANCH); \
+		echo "The cluster runs $(BRANCH) at $$(git log -1 --format="%h %s")"; \
+		mkdir -p logs; \
+		CLUSTER_DIR=$(CLUSTER_DIR) COMMIT=$(COMMIT) GATE=$(GATE) TASK=$(TASK) SEEDS=$(SEEDS) STEPS=$(STEPS) HOLD=$(HOLD) STOP=$(STOP) SKIP_DONE=$(SKIP_DONE) \
 		sbatch --account=$(CLUSTER_ACCOUNT) --time=$(TIME) --gpus=$(CLUSTER_GPU):1 \
 			--job-name=looped --output=logs/slurm-%j.out cluster/job.sh'
 

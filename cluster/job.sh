@@ -4,8 +4,9 @@
 # the account, the time limit and the GPU type to sbatch, and these variables to the job:
 #
 #   CLUSTER_DIR  the repo on the cluster's scratch disk
+#   COMMIT       the commit make cluster-run checked out there
 #   GATE         a gate name, or empty for every gate
-#   TASKS        a comma-separated list of tasks, "all", or empty for parity only
+#   TASK         exactly one task
 #   SEEDS        number of seeds
 #   STEPS        training steps, or empty for the config's value
 #   HOLD         loops after the task's own loop that are also trained, or empty for none
@@ -20,6 +21,18 @@ export PATH="$HOME/.local/bin:$PATH"  # where the uv installer puts uv
 
 echo "Job ${SLURM_JOB_ID:-?} on $(hostname), started $(date)"
 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+echo "Code: branch $(git rev-parse --abbrev-ref HEAD), commit $(git log -1 --format='%h %s')"
+
+# The job reads gates and configs while it runs, so it must start on the code it was queued with.
+if [ "$(git rev-parse HEAD)" != "${COMMIT:-}" ]; then
+    echo "The code on the cluster changed after this job was queued. Stopping; queue it again with make cluster-run."
+    exit 1
+fi
+
+# One task per job, so that no job trains every task by accident.
+case "${TASK:-}" in
+    "" | all | *,*) echo "TASK must name exactly one task, not '${TASK:-}'. Queue jobs with make cluster-run."; exit 1 ;;
+esac
 
 # Without a wandb login the runs are logged offline and can be uploaded later (see README).
 if [ -z "${WANDB_API_KEY:-}" ] && ! grep -qs "api.wandb.ai" "$HOME/.netrc"; then
@@ -27,10 +40,7 @@ if [ -z "${WANDB_API_KEY:-}" ] && ! grep -qs "api.wandb.ai" "$HOME/.netrc"; then
     export WANDB_MODE="${WANDB_MODE:-offline}"
 fi
 
-options="--seeds ${SEEDS:-1}"
-if [ -n "${TASKS:-}" ]; then
-    options="$options --tasks $TASKS"
-fi
+options="--tasks $TASK --seeds ${SEEDS:-1}"
 if [ -n "${STEPS:-}" ]; then
     options="$options --steps $STEPS"
 fi

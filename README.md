@@ -23,10 +23,10 @@ Variables are optional; defaults are in brackets. `SEEDS` is the number of seeds
 | `make run-gate [GATE= TASK=parity SEEDS=1 STEPS= HOLD= STOP=]` | run one gate. Without `GATE`, a menu asks for the gate, and for the task unless `TASK` is set |
 | `make run-all [TASKS=parity SEEDS=1 STEPS= HOLD= STOP=]` | every gate x every chosen task x every seed |
 | `make reproduce [TASKS=parity SEEDS=1]` | gate `none` with exactly the paper's settings, then a table of accuracy at the paper's test length |
-| `make plots` | rebuild all figures from `results/` |
+| `make plots` | rebuild all figures from `results/`, and from each folder of runs with `STEPS`, `HOLD` or `STOP` |
 | `make smoke` | every gate on parity for 50 steps on CPU, plus the block test. Under a minute |
 
-**Without `TASK` or `TASKS`, every command runs parity only.** The other tasks must be asked for by name, so that nobody spends GPU hours on them by accident: one gate on all six tasks takes about 17 hours on the cluster. `TASK` and `TASKS` take one task, a comma-separated list such as `TASKS=parity,copy`, or `all`.
+**Without `TASK` or `TASKS`, every local command runs parity only;** `make cluster-run` refuses to start without `TASK` (see [Running on the cluster](#running-on-the-cluster)). The other tasks must be asked for by name, so that nobody spends GPU hours on them by accident: one gate on all six tasks takes about 17 hours on the cluster. Locally, `TASK` and `TASKS` take one task, a comma-separated list such as `TASKS=parity,copy`, or `all`.
 
 `STEPS` overrides the number of training steps (100001 in the configs). These shortened runs are written to `results/steps_<STEPS>/`, apart from the full runs.
 
@@ -186,7 +186,7 @@ Every run logs to the wandb project `looped-tf-gates` under the name `<task>/<ga
 
 ## Running on the cluster
 
-Run locally first. The cluster targets are an optional path to the ETH D-INFK student cluster; they use ssh, so you don't log in by hand. The code reaches the cluster only through git: push locally, the cluster pulls.
+Run locally first. The cluster targets are an optional path to the ETH D-INFK student cluster; they use ssh, so you don't log in by hand. The code reaches the cluster only through git: push locally, the cluster pulls. The cluster runs the branch you are on, at its last pushed commit.
 
 One-time setup:
 
@@ -200,19 +200,19 @@ Every time:
 | target | what it does |
 |---|---|
 | `git push` | the cluster only sees pushed commits |
-| `make cluster-run [GATE= TASKS=parity SEEDS=1 STEPS= HOLD= STOP= SKIP_DONE= TIME=04:00:00]` | `git pull` on the cluster, then queue one job that runs the chosen configs one after another. Without `GATE` it runs every gate; without `TASKS` only parity. It refuses to start while you have unpushed commits |
+| `make cluster-run TASK=<task> [GATE= SEEDS=1 STEPS= HOLD= STOP= SKIP_DONE= TIME=04:00:00]` | switch the cluster to your branch and its last pushed commit, then queue one job that trains one task: the gate in `GATE`, or without `GATE` every gate one after another. It refuses to start without `TASK`, while you have unpushed commits, or while one of your jobs still runs or waits on other code |
 | `make cluster-status` | the queue (`squeue`) and the last lines of the newest job log |
 | `make cluster-fetch` | copy the cluster's `results/` into the local `results/` and rebuild the figures. While a job is running, this shows the training loss of the run in progress |
 
 Examples:
 
-- `make cluster-run GATE=state_only`: one gate on parity, about 2 hours, inside the default limit of 4 hours.
-- `make cluster-run GATE=none STEPS=30000`: a shortened run. It is written to `results/steps_30000/`.
-- `make cluster-run GATE=state_only STEPS=30000 HOLD=10`: a shortened run that is also trained to keep its answer for 10 loops. It is written to `results/steps_30000_hold_10/`.
-- `make cluster-run GATE=stop STEPS=30000 STOP=10`: a shortened run of the stop gate with the stop loss. It is written to `results/steps_30000_stop_10/`.
-- `make cluster-run TIME=12:00:00 SKIP_DONE=1`: every gate on parity, about 9 hours. With `SKIP_DONE=1`, gates that already have a finished run are not trained again.
-- `make cluster-run GATE=state_only TASKS=parity,copy TIME=06:00:00`: one gate on two tasks.
-- `make cluster-run TASKS=all TIME=5-00:00:00 SKIP_DONE=1`: the whole sweep, every gate on every task, in one job: about 90 GPU hours. After a job was killed or failed, the same command continues it; only the run that was in progress is lost.
+- `make cluster-run TASK=parity GATE=state_only`: one gate on parity, about 2 hours, inside the default limit of 4 hours.
+- `make cluster-run TASK=parity GATE=none STEPS=30000`: a shortened run. It is written to `results/steps_30000/`.
+- `make cluster-run TASK=parity GATE=state_only STEPS=30000 HOLD=10`: a shortened run that is also trained to keep its answer for 10 loops. It is written to `results/steps_30000_hold_10/`.
+- `make cluster-run TASK=parity GATE=stop STEPS=30000 STOP=10`: a shortened run of the stop gate with the stop loss. It is written to `results/steps_30000_stop_10/`.
+- `make cluster-run TASK=parity TIME=12:00:00 SKIP_DONE=1`: every gate on parity, about 9 hours. With `SKIP_DONE=1`, gates that already have a finished run are not trained again.
+
+**`TASK` is required and names exactly one task** (`parity`, `copy`, `addition`, `binary_sum`, `multiplication` or `unique_set`), so that nobody spends GPU hours on every task by accident. There is no `TASK=all` on the cluster: to train several tasks, queue one job per task.
 
 Set `TIME` from the table below, plus some margin.
 
@@ -227,12 +227,13 @@ How long it takes on one RTX 5060 Ti, measured with the gate `none` (the other g
 | addition | 3.2 |
 | multiplication | 4.7 |
 
-One gate on all six tasks takes about 17 hours; the whole sweep of five gates with one seed takes about 4 days. Training needs up to 5 GiB of GPU memory.
+One gate on all six tasks takes about 17 hours, in six jobs; every gate on every task with one seed takes about 4 days. Training needs up to 5 GiB of GPU memory.
 
 Things to know:
 
 - **GPU:** set `CLUSTER_GPU` to `5060ti` or `2080ti`. The CUDA 13 build does not run on the GTX 1080 Ti, and `make cluster-run` refuses it.
 - **Login nodes** are for setup only. Never train there.
+- **Branches:** the cluster has one copy of the repo per person, and `make cluster-run` switches it to the branch you are on. A job reads gates and configs while it runs, so while one of your jobs runs or waits, `make cluster-run` queues more jobs only on the same commit. For other code, wait until those jobs are done, or cancel them on the cluster with `scancel <job id>`. Do not change files in the cluster's copy: change them locally, commit and push.
 - **Limits per user:** 1 running job and 2 queued, 1 GPU, 24 GiB RAM. This is why one job runs several configs in a row.
 - **Time:** a job is killed at `TIME`. The default is 4 hours; the cluster's maximum is 7 days. A job ends as soon as its runs are done, but a job that hangs uses GPU hours until the limit, so do not set `TIME` far above what the job needs. A single run cannot be resumed: if the job is killed, the run in progress is lost. Finished runs are kept, and `SKIP_DONE=1` continues with the rest.
 - **Storage:** the home directory has only 20 GiB, so the repo, the environment and the results live under `/scratch/users/<login>` (100 GiB, not backed up).
