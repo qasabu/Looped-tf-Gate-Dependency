@@ -89,6 +89,7 @@ results/<task>/<gate>/seed<k>/
   metrics.json     accuracy per input length and per-loop curves
   model.pt         the trained weights (the EMA weights if `ema: true`)
 results/<task>/compare.png
+results/<task>/compare_all.png   only if the task also has runs with HOLD or STOP: all loss settings in one figure
 results/summary.png
 results/summary.csv
 results/steps_<N>/            the same layout and figures, for runs shortened with STEPS=N
@@ -97,7 +98,7 @@ results/stop_<S>/             the same, for runs trained with STOP=S
 results/steps_<N>_hold_<H>/   the same, for runs with several of these (also steps_<N>_stop_<S>)
 ```
 
-A run with `STEPS`, `HOLD` or `STOP` never overwrites a run with the paper's training, and no figure mixes runs that were trained differently. The title of `compare.png` names the setting, for example "(training: steps 30000, hold 10)". To keep a finished run safe from being overwritten at all, copy its folder to `baselines/`: git ignores that folder and no command writes to it.
+A run with `STEPS`, `HOLD` or `STOP` never overwrites a run with the paper's training, and `compare.png` and the summary never mix runs that were trained differently. The title of `compare.png` names the setting, for example "(training: steps 30000, hold 10)". To keep a finished run safe from being overwritten at all, copy its folder to `baselines/`: git ignores that folder and no command writes to it.
 
 After every run, the task's `compare.png` and the summary are rebuilt from all runs found under `results/`. Lines are gates, and a gate has the same color in every figure. With several seeds the line is the mean and the band reaches from the lowest to the highest seed.
 
@@ -123,6 +124,8 @@ Accuracy is always exact match: an example counts only if every answer position 
 9. Training loss by step (log axis; a loss below 1e-7 is drawn at 1e-7).
 
 Panel 5 has its own loop axis, because a shorter input runs fewer loops. Panels 6 to 8 share one. The dotted line marks T(n). Panel 5 is empty if the runs did not evaluate the longest training length, as in `make smoke`.
+
+`compare_all.png` has the same nine panels and puts the loss settings side by side. It has every run of the task with the same number of training steps: the runs with the paper's loss and the runs from the `hold_<H>` and `stop_<S>` folders. For example, `results/steps_30000/parity/compare_all.png` has the runs from `results/steps_30000/`, `results/steps_30000_hold_10/` and `results/steps_30000_stop_10/`. A line is a gate with one loss setting, such as "state_only, hold 10". The color is the gate and the line style is the loss setting (solid = the paper's loss). The figure is written only if at least two of these folders have a run, and it never mixes runs with different numbers of training steps. In panel 9 each line is the loss that the run was trained with. With `HOLD` or `STOP` this loss has more terms than the paper's loss, so compare its level only between runs with the same loss setting.
 
 A run without a `metrics.json` has not finished: it is still training, or it stopped before the end. Its training loss is a thin line in panel 9, and it is in no other panel and not in the summary. While no run of a task has finished, `compare.png` is the training loss alone.
 

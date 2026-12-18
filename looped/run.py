@@ -92,6 +92,7 @@ def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool =
     torch.save(model.state_dict(), run_dir / "model.pt")
 
     compare_png = plots.plot_task(root, task)
+    plots.plot_task_all(root, task)  # written only if other loss settings have runs with these steps
     plots.plot_summary(root)
 
     test_length = metrics["paper_test_length"]
