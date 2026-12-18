@@ -75,6 +75,7 @@ tests/
   test_block_matches_gpt2.py   checks block.py against Hugging Face GPT-2
 cluster/
   job.sh               Slurm job script, submitted by `make cluster-run`
+  parallel_test.py     measures whether several runs at once on one GPU are faster than one after another
   config.example.env   template for your own cluster/config.env
 results/               created by runs, not in git
 results_smoke/         created by `make smoke`, not in git
@@ -206,7 +207,7 @@ Every time:
 | target | what it does |
 |---|---|
 | `git push` | the cluster only sees pushed commits |
-| `make cluster-run TASK=<task> [GATE= SEEDS=1 STEPS= HOLD= STOP= WINDOW= SKIP_DONE= TIME=04:00:00]` | switch the cluster to your branch and its last pushed commit, then queue one job that trains one task: the gate in `GATE`, or without `GATE` every gate one after another. It refuses to start without `TASK`, while you have unpushed commits, or while one of your jobs still runs or waits on other code |
+| `make cluster-run TASK=<task> [GATE= SEEDS=1 STEPS= HOLD= STOP= WINDOW= SKIP_DONE= TIME=04:00:00]` | switch the cluster to your branch and its last pushed commit, then queue one job that trains one task: the gate in `GATE`, or without `GATE` every gate one after another. It refuses to start without `TASK`, while you have unpushed commits, while the `Makefile` or `cluster/` has uncommitted changes (the cluster's job script would not know your new options), or while one of your jobs still runs or waits on other code |
 | `make cluster-status` | the queue (`squeue`) and the last lines of the newest job log |
 | `make cluster-fetch` | copy the cluster's `results/` into the local `results/` and rebuild the figures. While a job is running, this shows the training loss of the run in progress |
 
@@ -218,6 +219,7 @@ Examples:
 - `make cluster-run TASK=parity GATE=stop STEPS=30000 STOP=10`: a shortened run of the stop gate with the stop loss. It is written to `results/steps_30000_stop_10/`.
 - `make cluster-run TASK=parity GATE=none STEPS=30000 HOLD=10 WINDOW=2`: a shortened run without a gate, with the attention window and the hold loss. It is written to `results/steps_30000_hold_10_window_2/`.
 - `make cluster-run TASK=parity TIME=12:00:00 SKIP_DONE=1`: every gate on parity, about 9 hours. With `SKIP_DONE=1`, gates that already have a finished run are not trained again.
+- `make cluster-run TASK=parity PARALLEL_TEST=1 TIME=00:15:00`: a measurement, not a training run. The job times the training loop with 1, 2 and 3 runs at once on the GPU (`cluster/parallel_test.py`) and writes a table to the job log: steps per second of all runs together, GPU load and GPU memory. It takes a few minutes and writes nothing to `results/`. `make cluster-status` shows the table when the job has finished.
 
 **`TASK` is required and names exactly one task** (`parity`, `copy`, `addition`, `binary_sum`, `multiplication` or `unique_set`), so that nobody spends GPU hours on every task by accident. There is no `TASK=all` on the cluster: to train several tasks, queue one job per task.
 

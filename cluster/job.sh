@@ -13,6 +13,7 @@
 #   STOP         extra loops in which the gate is trained to stay closed, or empty for no stop loss
 #   WINDOW       rows that attention reaches (the row itself and the rows right before it), or empty for all
 #   SKIP_DONE    non-empty: do not repeat runs that already finished
+#   PARALLEL_TEST  non-empty: train nothing; measure the speed of several runs at once on the GPU
 #
 # Results go to $CLUSTER_DIR/results, the job log to $CLUSTER_DIR/logs/slurm-<job id>.out.
 set -euo pipefail
@@ -39,6 +40,13 @@ esac
 if [ -z "${WANDB_API_KEY:-}" ] && ! grep -qs "api.wandb.ai" "$HOME/.netrc"; then
     echo "No wandb login on the cluster: logging offline."
     export WANDB_MODE="${WANDB_MODE:-offline}"
+fi
+
+# A measurement in place of the training runs: is it faster to train several runs at once?
+if [ -n "${PARALLEL_TEST:-}" ]; then
+    PYTHONPATH=. uv run --extra cu130 python cluster/parallel_test.py "$TASK"
+    echo "Finished $(date)"
+    exit 0
 fi
 
 options="--tasks $TASK --seeds ${SEEDS:-1}"

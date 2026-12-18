@@ -33,6 +33,9 @@ STOP ?=
 # before it, WINDOW rows in all (WINDOW=2: itself and one row before). Information then moves at
 # most WINDOW - 1 rows per loop. These runs go to results/window_<WINDOW>/ (or a combination).
 WINDOW ?=
+# PARALLEL_TEST=1 is for cluster-run only: the job trains nothing and measures whether several
+# runs at once on the GPU are faster than one after another (cluster/parallel_test.py).
+PARALLEL_TEST ?=
 # SKIP_DONE=1 continues an interrupted sweep: runs that already finished are not repeated.
 SKIP_DONE ?=
 
@@ -113,6 +116,10 @@ cluster-run: cluster-check
 		|| { echo "Branch $(BRANCH) is not on GitHub, and the cluster only sees GitHub. Run: git push -u origin $(BRANCH)"; exit 1; }
 	@test -z "$$(git log --oneline origin/$(BRANCH)..HEAD)" \
 		|| { echo "Branch $(BRANCH) has commits that are not pushed. The cluster only sees pushed code: run git push first."; exit 1; }
+	@test -z "$$(git status --porcelain -- Makefile cluster)" \
+		|| { echo "The Makefile or cluster/ has changes that are not committed:"; git status --short -- Makefile cluster; \
+		     echo "The cluster runs the job script of your last pushed commit. That script ignores an option it does not"; \
+		     echo "know and trains instead. Commit and push these changes first (or undo them), then run this again."; exit 1; }
 	@test -z "$$(git status --porcelain)" \
 		|| echo "Note: your uncommitted changes stay on this machine. The cluster runs your last pushed commit."
 	$(CLUSTER_SSH) 'set -e; cd $(CLUSTER_DIR); git fetch -q origin; \
@@ -129,7 +136,7 @@ cluster-run: cluster-check
 		git switch -q -C $(BRANCH) origin/$(BRANCH); \
 		echo "The cluster runs $(BRANCH) at $$(git log -1 --format="%h %s")"; \
 		mkdir -p logs; \
-		CLUSTER_DIR=$(CLUSTER_DIR) COMMIT=$(COMMIT) GATE=$(GATE) TASK=$(TASK) SEEDS=$(SEEDS) STEPS=$(STEPS) HOLD=$(HOLD) STOP=$(STOP) WINDOW=$(WINDOW) SKIP_DONE=$(SKIP_DONE) \
+		CLUSTER_DIR=$(CLUSTER_DIR) COMMIT=$(COMMIT) GATE=$(GATE) TASK=$(TASK) SEEDS=$(SEEDS) STEPS=$(STEPS) HOLD=$(HOLD) STOP=$(STOP) WINDOW=$(WINDOW) SKIP_DONE=$(SKIP_DONE) PARALLEL_TEST=$(PARALLEL_TEST) \
 		sbatch --account=$(CLUSTER_ACCOUNT) --time=$(TIME) --gpus=$(CLUSTER_GPU):1 \
 			--job-name=looped --output=logs/slurm-%j.out cluster/job.sh'
 
