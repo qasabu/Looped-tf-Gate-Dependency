@@ -58,12 +58,12 @@ def run_many(tasks: list, gates: list, n_seeds: int, steps, smoke: bool, skip_do
     for task in tasks:
         for gate in gates:
             for seed in range(n_seeds):
-                finished = (results_root(smoke) / task / gate / f"seed{seed}" / "metrics.json").exists()
+                finished = (results_root(smoke, steps) / task / gate / f"seed{seed}" / "metrics.json").exists()
                 if skip_done and finished:
                     print(f"skip {task} / {gate} / seed {seed}: already finished", flush=True)
                     continue
                 run(task, gate, seed, steps, smoke)
-    return plots.plot_summary(results_root(smoke))
+    return plots.plot_summary(results_root(smoke, steps))
 
 
 def print_environment():

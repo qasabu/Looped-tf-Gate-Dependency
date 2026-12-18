@@ -3,7 +3,8 @@
     uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--smoke]
 
 The run folder results/<task>/<gate>/seed<k>/ gets config.yaml, train_log.csv, metrics.json
-and model.pt. Running the same task, gate and seed again overwrites the folder.
+and model.pt. Running the same task, gate and seed again overwrites the folder. A run shortened
+with --steps N goes to results/steps_N/<task>/<gate>/seed<k>/ instead.
 """
 
 import argparse
@@ -38,8 +39,12 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False) -> dic
     return config
 
 
-def results_root(smoke: bool = False) -> Path:
-    return Path("results_smoke" if smoke else "results")
+def results_root(smoke: bool = False, steps: int | None = None) -> Path:
+    """The folder that holds the runs and their figures. Runs shortened with --steps have their
+    own folder, so they never overwrite a full run and never share a figure with one."""
+    if smoke:
+        return Path("results_smoke")
+    return Path("results") / f"steps_{steps}" if steps else Path("results")
 
 
 def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool = False) -> dict:
@@ -47,7 +52,7 @@ def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool =
     config = load_config(task, steps, smoke)
     config["gate"], config["seed"] = gate, seed
 
-    root = results_root(smoke)
+    root = results_root(smoke, steps)
     run_dir = root / task / gate / f"seed{seed}"
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True)

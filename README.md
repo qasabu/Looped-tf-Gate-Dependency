@@ -23,10 +23,10 @@ Variables are optional; defaults are in brackets. `SEEDS` is the number of seeds
 | `make run-gate [GATE= TASK=all SEEDS=1 STEPS=]` | run one gate. Without `GATE`, a menu asks for the gate, and for the task unless `TASK` is set |
 | `make run-all [TASKS=all SEEDS=1 STEPS=]` | every gate x every task x every seed |
 | `make reproduce [SEEDS=1]` | gate `none` on all six tasks with exactly the paper's settings, then a table of accuracy at the paper's test lengths |
-| `make plots` | rebuild all figures from `results/` |
+| `make plots` | rebuild all figures from `results/`, and from each `results/steps_<N>/` |
 | `make smoke` | every gate on parity for 50 steps on CPU, plus the block test. Under a minute |
 
-`TASK` and `TASKS` take `all`, one task, or a comma-separated list such as `TASKS=parity,copy`. `STEPS` overrides the number of training steps (100001 in the configs).
+`TASK` and `TASKS` take `all`, one task, or a comma-separated list such as `TASKS=parity,copy`. `STEPS` overrides the number of training steps (100001 in the configs). These shortened runs are written to `results/steps_<STEPS>/`, apart from the full runs.
 
 `run-gate`, `run-all` and `reproduce` also take `SKIP_DONE=1`: runs that already finished (their folder has a `metrics.json`) are not repeated. Use it to continue a sweep that was interrupted. Without it, a run is always done again and overwrites its folder, which is what you want after changing a gate's code.
 
@@ -84,7 +84,10 @@ results/<task>/<gate>/seed<k>/
 results/<task>/compare.png
 results/summary.png
 results/summary.csv
+results/steps_<N>/   the same layout and figures, for runs shortened with STEPS=N
 ```
+
+A shortened run never overwrites a full run, and no figure mixes runs with different amounts of training.
 
 After every run, the task's `compare.png` and the summary are rebuilt from all runs found under `results/`. Lines are gates, and a gate has the same color in every figure. With several seeds the line is the mean and the band reaches from the lowest to the highest seed.
 

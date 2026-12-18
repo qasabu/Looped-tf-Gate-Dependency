@@ -9,6 +9,7 @@ Lines are gates. A gate keeps its color in every figure. With several seeds, the
 the mean and the shaded band reaches from the lowest to the highest seed.
 
 A run without a metrics.json has not finished. Only its training loss is drawn.
+Runs shortened with --steps N are in results/steps_N/, which has the same figures.
 """
 
 import argparse
@@ -338,4 +339,7 @@ def plot_all(results_root: Path) -> list:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Rebuild all figures from the run folders.")
     parser.add_argument("--root", default="results", help="results folder (default: results)")
-    print_summary(plot_all(Path(parser.parse_args().root)))
+    root = Path(parser.parse_args().root)
+    for folder in [root, *sorted(root.glob("steps_*"))]:  # the full runs, then each set of shortened runs
+        print(f"\n{folder}/")
+        print_summary(plot_all(folder))
