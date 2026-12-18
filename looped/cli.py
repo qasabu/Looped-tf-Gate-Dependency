@@ -1,13 +1,9 @@
-"""Several runs in a row: list the gates, pick a gate from a menu, run everything.
+"""Several runs in a row. The Makefile and cluster/job.sh call this file:
 
-The Makefile calls this file. Every menu choice can also be given as an option, so a coding
-agent never needs the menu:
-
-    python -m looped.cli list-gates
-    python -m looped.cli run-gate [--gate G] [--tasks all] [--seeds 1] [--steps N] [--smoke] [--skip-done]
-    python -m looped.cli run-all  [--tasks all] [--seeds 1] [--steps N] [--smoke] [--skip-done]
-    python -m looped.cli reproduce [--seeds 1] [--skip-done]
+    python -m looped.cli run-gate --gate G --tasks T [--seeds 1] [--steps N] [--smoke] [--skip-done]
     python -m looped.cli env
+
+--gate and --tasks each take one name, a comma-separated list, or 'all'.
 """
 
 import argparse
@@ -20,8 +16,6 @@ from looped.run import results_root, run
 from looped.tasks import TASKS
 from looped.train import pick_device
 
-PAPER_REFERENCE = "near 100%"  # Fan et al. report near-perfect accuracy at their test lengths on all six tasks
-
 
 def parse_names(value: str, available: list, what: str) -> list:
     """'all' or a comma-separated list of names, checked against the available ones."""
@@ -32,21 +26,6 @@ def parse_names(value: str, available: list, what: str) -> list:
         if name not in available:
             raise SystemExit(f"Unknown {what} '{name}'. Available: {', '.join(available)}")
     return names
-
-
-def choose(what: str, options: list, allow_all: bool) -> list:
-    """Numbered menu on the terminal. Returns the chosen options as a list."""
-    print(f"\nChoose a {what}:")
-    for number, option in enumerate(options, start=1):
-        print(f"  {number}  {option}")
-    prompt = "Number (Enter = all): " if allow_all else "Number: "
-    while True:
-        answer = input(prompt).strip()
-        if answer == "" and allow_all:
-            return list(options)
-        if answer.isdigit() and 1 <= int(answer) <= len(options):
-            return [options[int(answer) - 1]]
-        print(f"Please type a number from 1 to {len(options)}.")
 
 
 def run_many(tasks: list, gates: list, n_seeds: int, steps, smoke: bool, skip_done: bool = False) -> list:
@@ -77,47 +56,24 @@ def print_environment():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run several gate experiments in a row.")
+    parser = argparse.ArgumentParser(description="Train and evaluate gates on tasks, one run after another.")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("list-gates", help="print the gates found in looped/gates/")
     commands.add_parser("env", help="print the torch build and the device")
-    for name in ("run-gate", "run-all", "reproduce"):
-        command = commands.add_parser(name)
-        command.add_argument("--seeds", type=int, default=1, help="number of seeds: runs seeds 0 .. N-1")
-        command.add_argument("--skip-done", action="store_true", help="do not repeat runs that already finished")
-        if name != "reproduce":  # reproduce always uses exactly the paper's settings
-            command.add_argument("--tasks", default=None, help="'all' (the default) or a comma-separated list")
-            command.add_argument("--steps", type=int, default=None)
-            command.add_argument("--smoke", action="store_true")
-        if name == "run-gate":
-            command.add_argument("--gate", default=None, help="without it, a menu asks")
+    command = commands.add_parser("run-gate", help="every chosen gate x task x seed")
+    command.add_argument("--gate", required=True, help="a gate, a comma-separated list, or 'all'")
+    command.add_argument("--tasks", required=True, help="a task, a comma-separated list, or 'all'")
+    command.add_argument("--seeds", type=int, default=1, help="number of seeds: runs seeds 0 .. N-1")
+    command.add_argument("--steps", type=int, default=None, help="override the config's number of training steps")
+    command.add_argument("--smoke", action="store_true", help="50 steps on CPU, small evaluation, output in results_smoke/")
+    command.add_argument("--skip-done", action="store_true", help="do not repeat runs that already finished")
     args = parser.parse_args()
-    gates, tasks = available_gates(), list(TASKS)
 
-    if args.command == "list-gates":
-        print("\n".join(gates))
-
-    elif args.command == "env":
+    if args.command == "env":
         print_environment()
-
-    elif args.command == "run-gate":
-        interactive = args.gate is None  # then a menu asks for the gate, and for the task if it is not given
-        chosen_gates = choose("gate", gates, allow_all=False) if interactive else parse_names(args.gate, gates, "gate")
-        if args.tasks is not None:
-            chosen_tasks = parse_names(args.tasks, tasks, "task")
-        else:
-            chosen_tasks = choose("task", tasks, allow_all=True) if interactive else tasks
-        plots.print_summary(run_many(chosen_tasks, chosen_gates, args.seeds, args.steps, args.smoke, args.skip_done))
-
-    elif args.command == "run-all":
-        chosen_tasks = parse_names(args.tasks or "all", tasks, "task")
-        plots.print_summary(run_many(chosen_tasks, gates, args.seeds, args.steps, args.smoke, args.skip_done))
-
-    elif args.command == "reproduce":
-        rows = run_many(tasks, ["none"], args.seeds, steps=None, smoke=False, skip_done=args.skip_done)
-        print("\nReproduction of Fan et al. (gate 'none'), exact-match accuracy at the paper's test length:")
-        plots.print_summary([row for row in rows if row["gate"] == "none"], rules=["oracle", "batch_confidence"])
-        print(f"Paper's reference for all six tasks: {PAPER_REFERENCE}.")
+    else:
+        gates = parse_names(args.gate, available_gates(), "gate")
+        tasks = parse_names(args.tasks, list(TASKS), "task")
+        plots.print_summary(run_many(tasks, gates, args.seeds, args.steps, args.smoke, args.skip_done))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Looped transformers with gates on the state update. See README.md.
 #
-# Local:    make setup | list-gates | run-gate | run-all | reproduce | plots | smoke
+# Local:    make setup | smoke | run-gate | plots
 # Cluster:  make cluster-setup | cluster-run | cluster-status | cluster-fetch
 
 # TORCH picks the PyTorch build: auto = cu130 if an NVIDIA GPU answers, otherwise cpu.
@@ -16,40 +16,35 @@ PYTHON := uv run --extra $(EXTRA) python
 
 GATE ?=
 TASK ?=
-TASKS ?= all
 SEEDS ?= 1
 STEPS ?=
-# SKIP_DONE=1 continues an interrupted sweep: runs that already finished are not repeated.
 SKIP_DONE ?=
 
-.PHONY: setup list-gates run-gate run-all reproduce plots smoke \
-        cluster-check cluster-setup cluster-run cluster-status cluster-fetch
+# The gates (one file each in looped/gates/) and the tasks (one config each), for error messages.
+GATE_NAMES = $(filter-out base __init__,$(basename $(notdir $(wildcard looped/gates/*.py))))
+TASK_NAMES = $(basename $(notdir $(wildcard configs/*.yaml)))
+
+.PHONY: setup smoke run-gate plots cluster-check cluster-setup cluster-run cluster-status cluster-fetch
 
 setup:
 	uv sync --extra $(EXTRA)
 	@$(PYTHON) -m looped.cli env
 
-list-gates:
-	@$(PYTHON) -m looped.cli list-gates
+# Every gate on parity for 50 steps on CPU, plus the tests.
+smoke:
+	$(PYTHON) -m looped.cli run-gate --gate all --tasks parity --smoke
+	uv run --extra $(EXTRA) --group check pytest tests/ -q
 
-# Without GATE a menu asks for the gate, and for the task unless TASK is set.
+# Train and evaluate on this machine. GATE and TASK each take a name, a comma-separated list, or all.
 run-gate:
-	$(PYTHON) -m looped.cli run-gate $(if $(GATE),--gate $(GATE)) $(if $(TASK),--tasks $(TASK)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(SKIP_DONE),--skip-done)
+	@test -n "$(GATE)" -a -n "$(TASK)" || { \
+		echo "make run-gate needs GATE= and TASK=, for example: make run-gate GATE=state_only TASK=parity STEPS=2000"; \
+		echo "Gates: $(GATE_NAMES)"; echo "Tasks: $(TASK_NAMES)"; exit 1; }
+	$(PYTHON) -m looped.cli run-gate --gate $(GATE) --tasks $(TASK) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(SKIP_DONE),--skip-done)
 
-run-all:
-	$(PYTHON) -m looped.cli run-all --tasks $(TASKS) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(SKIP_DONE),--skip-done)
-
-# Gate "none" on all six tasks with exactly the paper's settings.
-reproduce:
-	$(PYTHON) -m looped.cli reproduce --seeds $(SEEDS) $(if $(SKIP_DONE),--skip-done)
-
+# Runs and cluster-fetch rebuild the figures themselves; this is for after you changed or deleted runs.
 plots:
 	$(PYTHON) -m looped.plots
-
-# Every gate on parity for 50 steps on CPU, plus the block test. About 2 minutes.
-smoke:
-	$(PYTHON) -m looped.cli run-all --tasks parity --smoke
-	uv run --extra $(EXTRA) --group check pytest tests/ -q
 
 # ---------------------------------------------------------------- cluster (optional)
 # Settings come from cluster/config.env (copy cluster/config.example.env). The code reaches
@@ -65,8 +60,6 @@ REPO_URL = $(shell git remote get-url origin | sed -E 's|^git@github.com:|https:
 # The branch you are on and its last commit: cluster-run has the cluster run exactly this.
 BRANCH = $(shell git rev-parse --abbrev-ref HEAD)
 COMMIT = $(shell git rev-parse HEAD)
-# The tasks, one config each. cluster-run takes exactly one of them in TASK.
-TASK_NAMES = $(basename $(notdir $(wildcard configs/*.yaml)))
 
 cluster-check:
 	@test -f cluster/config.env || { echo "Copy cluster/config.example.env to cluster/config.env and fill it in."; exit 1; }
@@ -75,18 +68,16 @@ cluster-check:
 	@case "$(CLUSTER_GPU)" in *1080*) echo "CLUSTER_GPU=$(CLUSTER_GPU): the CUDA 13 build does not run on the GTX 1080 Ti. Use 5060ti or 2080ti."; exit 1;; esac
 
 # One-time: clone the repo to scratch, install uv if it is missing, create the environment.
+# It does not change the code there afterwards; only cluster-run does.
 cluster-setup: cluster-check
 	$(CLUSTER_SSH) 'set -e; export PATH="$$HOME/.local/bin:$$PATH"; \
 		command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh; \
 		test -d $(CLUSTER_DIR)/.git || git clone $(REPO_URL) $(CLUSTER_DIR); \
-		cd $(CLUSTER_DIR) && git pull --ff-only && uv sync --extra cu130'
+		cd $(CLUSTER_DIR) && uv sync --extra cu130'
 
-# Queue one job that trains one task: the gate in GATE, or every gate one after another.
-# TASK is required and names exactly one task, so that no job spends GPU hours on every task
-# by accident. To run several tasks, queue one job per task.
+# Queue one job that trains exactly one TASK: the gates in GATE, or every gate, one run after another.
 # The cluster runs the branch you are on, at your last pushed commit. A job reads gates and configs
 # while it runs, so the cluster's code is not changed while one of your jobs runs or waits on other code.
-# Other variables: GATE (empty = every gate), SEEDS, STEPS, SKIP_DONE; plus TIME.
 # No CPU or memory request: the cluster assigns both per GPU and rejects a job that sets --cpus-per-task.
 cluster-run: cluster-check
 	@test "$(words $(TASK))" = 1 -a -n "$(filter $(TASK),$(TASK_NAMES))" || { \

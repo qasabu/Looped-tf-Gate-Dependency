@@ -5,7 +5,7 @@
 #
 #   CLUSTER_DIR  the repo on the cluster's scratch disk
 #   COMMIT       the commit make cluster-run checked out there
-#   GATE         a gate name, or empty for every gate
+#   GATE         a gate, a comma-separated list, or empty for every gate
 #   TASK         exactly one task
 #   SEEDS        number of seeds
 #   STEPS        training steps, or empty for the config's value
@@ -46,10 +46,6 @@ if [ -n "${SKIP_DONE:-}" ]; then
     options="$options --skip-done"
 fi
 
-if [ -n "${GATE:-}" ]; then
-    uv run --extra cu130 python -m looped.cli run-gate --gate "$GATE" $options
-else
-    uv run --extra cu130 python -m looped.cli run-all $options
-fi
+uv run --extra cu130 python -m looped.cli run-gate --gate "${GATE:-all}" $options
 
 echo "Finished $(date)"
