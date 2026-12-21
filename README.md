@@ -60,10 +60,7 @@ looped/
     __init__.py        finds the gate files: available_gates(), build_gate()
     base.py            the Gate interface
     none.py            no gate = the original model
-    input_only.py      z = sigmoid(W x_emb + b)
-    step_only.py       z = sigmoid(W s(k) + b), s(k) = sinusoidal encoding of the loop index
     state_only.py      z = sigmoid(W h_prev + b)
-    state_input.py     z = sigmoid(W_h h_prev + W_x x_emb + b)
     stop.py            z = sigmoid(MLP([h_prev, proposal])), one value per row; made for STOP=
     fixed_point.py     z = 1 while any row of the sequence still moves, 0 once all rows rest; no weights
     fixed_point_at_test.py   the gate fixed_point, switched on only after training; made for OWNSTOP=
@@ -234,7 +231,7 @@ Examples:
 - `make cluster-run TASK=parity GATE=stop STEPS=30000 STOP=10`: a shortened run of the stop gate with the stop loss. It is written to `results/steps_30000_stop_10/`.
 - `make cluster-run TASK=parity GATE=none STEPS=30000 HOLD=10 WINDOW=2`: a shortened run without a gate, with the attention window and the hold loss. It is written to `results/steps_30000_hold_10_window_2/`.
 - `make cluster-run TASK=parity GATE=fixed_point STEPS=30000 HOLD=10 WINDOW=2`: the same with the gate `fixed_point`, which closes when the whole state has come to rest. It is written to the same folder, next to the run without a gate.
-- `make cluster-run TASK=parity TIME=18:00:00 SKIP_DONE=1`: every gate on parity, about 15 hours with the eight gates in the repo. With `SKIP_DONE=1`, gates that already have a finished run are not trained again.
+- `make cluster-run TASK=parity TIME=12:00:00 SKIP_DONE=1`: every gate on parity, about 9 hours with the five gates in the repo. With `SKIP_DONE=1`, gates that already have a finished run are not trained again.
 - `make cluster-run TASK=parity PARALLEL_TEST=1 TIME=00:15:00`: a measurement, not a training run. The job times the training loop with 1, 2 and 3 runs at once on the GPU (`cluster/parallel_test.py`) and writes a table to the job log: steps per second of all runs together, GPU load and GPU memory. It takes a few minutes and writes nothing to `results/`. `make cluster-status` shows the table when the job has finished.
 
 **`TASK` is required and names exactly one task** (`parity`, `copy`, `addition`, `binary_sum`, `multiplication` or `unique_set`), so that nobody spends GPU hours on every task by accident. There is no `TASK=all` on the cluster: to train several tasks, queue one job per task.
@@ -252,7 +249,7 @@ How long it takes on one RTX 5060 Ti, measured with the gate `none` (the other g
 | addition | 3.2 |
 | multiplication | 4.7 |
 
-One gate on all six tasks takes about 17 hours, in six jobs; every gate on every task with one seed takes about 6 days. Training needs up to 5 GiB of GPU memory.
+One gate on all six tasks takes about 17 hours, in six jobs; every gate on every task with one seed takes about 4 days. Training needs up to 5 GiB of GPU memory.
 
 Things to know:
 

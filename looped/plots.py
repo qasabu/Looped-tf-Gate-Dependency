@@ -50,11 +50,8 @@ LENGTH_PANELS = [
 
 # Colors: a categorical palette checked for color-blind safety, assigned in this fixed order.
 GATE_COLORS = {
-    "none": "#257de0",         # blue
-    "input_only": "#f47230",   # orange
-    "step_only": "#00b894",    # aqua
-    "state_only": "#f2a600",   # yellow
-    "state_input": "#ee7fac",  # magenta
+    "none": "#257de0",        # blue
+    "state_only": "#f2a600",  # yellow
 }
 EXTRA_COLORS = ["#008a17", "#6a4ce2", "#ec4647"]  # green, violet, red: for gates added later
 INK, INK_SECONDARY, GRID, AXIS, TRAIN_BAND = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#efefef"
@@ -121,8 +118,8 @@ def model_name(gate: str, settings: dict) -> str:
 
 def gate_styles(results_root: Path) -> dict:
     """{gate: (color, linestyle)} in plotting order, for every gate that has a run in any
-    result folder: a gate has the same color in every figure. The initial gates have fixed
-    colors; other gates take the extra colors by sorted name. After them come the gates with
+    result folder: a gate has the same color in every figure. The gates in GATE_COLORS have
+    fixed colors; other gates take the extra colors by sorted name. After them come the gates with
     an attention window, under their model_name, for compare_all.png."""
     gates, with_window = set(), set()
     for folder in result_folders(results_root):
