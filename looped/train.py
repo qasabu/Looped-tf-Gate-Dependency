@@ -1,9 +1,10 @@
 """Training loop: curriculum, AdamW, cosine learning-rate decay, optional EMA.
 
-This follows the original train.py of Fan et al. step by step, with two optional additions
-that are off by default: hold_loops (see loss_at_own_loop) and stop_loops (see stop_loss).
-The training code never looks inside a gate: gates are part of the model. The stop loss
-only reads the gate values the model returns.
+This follows the original train.py of Fan et al. step by step, with three optional additions
+that are off by default: hold_loops (see loss_at_own_loop), stop_loops (see stop_loss) and
+own_stop_loops (see loss_at_own_stop), which trains without the task's loop count.
+The training code never looks inside a gate: gates are part of the model. The stop loss and
+the loss at the own stop only read the gate values the model returns.
 """
 
 import csv
@@ -12,6 +13,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 import wandb
+
+from looped.evaluate import GATE_CLOSED, first_loop
 
 LOG_EVERY = 100
 EMA_DECAY = 0.9999
@@ -69,6 +72,26 @@ def stop_loss(gate, batch):
     return F.binary_cross_entropy(gate[keep], target[keep])
 
 
+def loss_at_own_stop(logits, gate, batch):
+    """Cross-entropy on the mask positions, reading each example at the loop where the model
+    itself says "finished": the first loop in which its gate is closed (the mean gate value of
+    its mask positions is below GATE_CLOSED, the same rule as the gate_closed stopping rule of
+    the evaluation). An example whose gate never closes is read at the last loop. The task's
+    loop count batch.n_loops is not used. Training a looped model until its own fixed-point
+    stop, without a step count, follows Movahedi et al., "Fixed-Point Reasoners" (arXiv
+    2606.18206). logits: (n_loops, B, T, V), gate: (n_loops, B, T).
+    Returns the loss, the share of examples whose gate closed, and the mean loop at which
+    these closed (1 = first loop; NaN if none closed)."""
+    examples = torch.arange(batch.x.shape[0], device=logits.device)
+    keep = batch.mask == 1
+    with torch.no_grad():  # where to read is the model's choice; the loss trains what is read there
+        gate_of_example = (gate * keep).sum(dim=-1) / keep.sum(dim=-1)  # (n_loops, B)
+        stop, closed = first_loop(gate_of_example < GATE_CLOSED)
+        mean_loop = (stop[closed] + 1).float().mean()  # NaN if no gate closed
+    read_logits = logits[stop, examples]  # (B, T, V)
+    return F.cross_entropy(read_logits[keep], batch.y[keep]), closed.float().mean(), mean_loop
+
+
 def train(model, task, cfg: dict, run_dir, device):
     """Train `model` in place on `task` (a module from looped.tasks). cfg is the config's `train`
     block. Writes train_log.csv to run_dir. With cfg["ema"], the model holds the EMA weights
@@ -76,6 +99,10 @@ def train(model, task, cfg: dict, run_dir, device):
     steps, interval, max_digits = cfg["steps"], cfg["curriculum_interval"], cfg["max_digits"]
     hold_loops = cfg.get("hold_loops", 0)  # 0 = the loss of Fan et al.
     stop_loops = cfg.get("stop_loops", 0)  # 0 = no stop loss
+    own_stop_loops = cfg.get("own_stop_loops", 0)  # 0 = each example is read at the task's loop count
+    if own_stop_loops and (hold_loops or stop_loops):
+        raise ValueError("own_stop_loops reads each example where its own gate closes. hold_loops and "
+                         "stop_loops use the task's loop count and cannot be combined with it.")
     extra_loops = max(hold_loops, stop_loops)
     decay_start = decay_start_step(interval, max_digits)
 
@@ -87,22 +114,30 @@ def train(model, task, cfg: dict, run_dir, device):
 
     with open(run_dir / "train_log.csv", "w", newline="") as log_file:
         log = csv.writer(log_file)
-        # With the stop loss, "loss" is the sum and two more columns hold its parts.
-        log.writerow(["step", "loss", "max_digits", "lr"] + (["answer_loss", "stop_loss"] if stop_loops else []))
+        # With the stop loss, "loss" is the sum and two more columns hold its parts. With the loss
+        # at the own stop, two more columns say how many gates closed and at which loop on average.
+        more_columns = ["answer_loss", "stop_loss"] if stop_loops else ["closed", "stop_loop"] if own_stop_loops else []
+        log.writerow(["step", "loss", "max_digits", "lr"] + more_columns)
 
         for step in range(steps):
             current_max = max_digits_at(step, interval, max_digits)
             batch = task.make_batch(cfg["batch_size"], 1, current_max).to(device)
             lr = optimizer.param_groups[0]["lr"]
 
-            # The original runs two more loops than needed; they get no gradient, so we skip them.
-            output = model(batch.x, n_loops=int(batch.n_loops.max()) + extra_loops)
-            loss = loss_at_own_loop(output.logits, batch, hold_loops)
+            more = {}  # the values of more_columns, as tensors
+            if own_stop_loops:
+                # No loop count from the task: every example gets the same number of loops.
+                output = model(batch.x, n_loops=own_stop_loops)
+                loss, more["closed"], more["stop_loop"] = loss_at_own_stop(output.logits, output.gate, batch)
+            else:
+                # The original runs two more loops than needed; they get no gradient, so we skip them.
+                output = model(batch.x, n_loops=int(batch.n_loops.max()) + extra_loops)
+                loss = loss_at_own_loop(output.logits, batch, hold_loops)
             if stop_loops:
                 if not output.gate.requires_grad:
                     raise ValueError("The stop loss trains a gate to close, and this model has no gate to train.")
-                answer_loss, gate_loss = loss, stop_loss(output.gate, batch)
-                loss = answer_loss + STOP_WEIGHT * gate_loss
+                more["answer_loss"], more["stop_loss"] = loss, stop_loss(output.gate, batch)
+                loss = more["answer_loss"] + STOP_WEIGHT * more["stop_loss"]
             optimizer.zero_grad()
             loss.backward()
             grad_norm = torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
@@ -119,7 +154,7 @@ def train(model, task, cfg: dict, run_dir, device):
                                 average.mul_(EMA_DECAY).add_(p, alpha=1 - EMA_DECAY)
 
             if step % LOG_EVERY == 0:
-                parts = {"answer_loss": answer_loss.item(), "stop_loss": gate_loss.item()} if stop_loops else {}
+                parts = {name: value.item() for name, value in more.items()}
                 log.writerow([step, f"{loss.item():.6e}", current_max, f"{lr:.6e}"] + [f"{v:.6e}" for v in parts.values()])
                 log_file.flush()
                 print(f"step {step:6d}  loss {loss.item():.4f}  max_digits {current_max:2d}  lr {lr:.2e}"

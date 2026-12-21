@@ -1,21 +1,21 @@
 """All figures. They are rebuilt from the run folders under results/, so `make plots`
 can recreate them at any time.
 
-    results/<task>/compare.png       the gates on one task, nine panels
+    results/<task>/compare.png       the gates on one task, ten panels
     results/<task>/compare_all.png   the same panels, with the runs of every loss setting
     results/summary.png              tasks x gates heatmap at the paper's test length
-    results/summary.csv              the same for all four stopping rules, mean and std over seeds
+    results/summary.csv              the same for all five stopping rules, mean and std over seeds
 
 Lines are gates. A gate keeps its color in every figure. With several seeds, the line is
 the mean and the shaded band reaches from the lowest to the highest seed.
 
 A run without a metrics.json has not finished. Only its training loss is drawn.
-Runs with --steps N, --hold H, --stop S or --window W are in their own folder (results/steps_N/,
-results/hold_H/, results/stop_S/, results/window_W/, or a combination such as
-results/steps_N_stop_S/), which has the same figures. Their titles name the setting.
+Runs with --steps N, --hold H, --stop S, --ownstop K or --window W are in their own folder
+(results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/, results/window_W/, or a
+combination such as results/steps_N_stop_S/), which has the same figures. Their titles name the setting.
 
 compare.png never mixes folders. compare_all.png does: it has all runs with the same number of
-training steps, whatever their loss setting (--hold, --stop) and attention window (--window).
+training steps, whatever their loss setting (--hold, --stop, --ownstop) and attention window (--window).
 It is written only if at least two folders have such runs, into the folder that has only the
 number of steps in its name (results/ or results/steps_N/).
 """
@@ -35,15 +35,17 @@ from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
+from looped.evaluate import GATE_CLOSED  # noqa: E402
 from looped.tasks import TASKS  # noqa: E402
 
-STOPPING_RULES = ["oracle", "batch_confidence", "example_confidence", "converged"]
+STOPPING_RULES = ["oracle", "batch_confidence", "example_confidence", "converged", "gate_closed"]
 # The panels of compare.png that show accuracy by input length: (stopping rule, title).
 LENGTH_PANELS = [
     ("oracle", "1  Accuracy by input length, oracle stopping"),
     ("batch_confidence", "2  Same, batch_confidence stopping (one loop per length)"),
     ("example_confidence", "3  Same, example_confidence stopping (one loop per example)"),
     ("converged", "4  Same, converged stopping (when the state stops changing)"),
+    ("gate_closed", "5  Same, gate_closed stopping (wrong if the gate never closes)"),
 ]
 
 # Colors: a categorical palette checked for color-blind safety, assigned in this fixed order.
@@ -58,7 +60,7 @@ EXTRA_COLORS = ["#008a17", "#6a4ce2", "#ec4647"]  # green, violet, red: for gate
 INK, INK_SECONDARY, GRID, AXIS, TRAIN_BAND = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#efefef"
 HEATMAP = LinearSegmentedColormap.from_list("blue", ["#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e"])
 LOSS_FLOOR = 1e-7  # the loss axis is logarithmic and cannot show zero: lower values are drawn here
-VARIANT_PREFIXES = ("steps_", "hold_", "stop_", "window_")  # folders of runs that differ from the configs
+VARIANT_PREFIXES = ("steps_", "hold_", "stop_", "ownstop_", "window_")  # folders of runs that differ from the configs
 # compare_all.png: the line style is the loss setting. Solid = the paper's loss, then in this order.
 PAPER_LOSS = "paper's loss"
 LOSS_LINESTYLES = ["--", "-.", ":", (0, (5, 1, 1, 1, 1, 1))]
@@ -219,8 +221,8 @@ def plot_task(results_root: Path, task: str):
 
 
 def loss_setting(settings: dict) -> str:
-    """The loss a folder's runs were trained with: "hold 10", "stop 10", or the paper's loss."""
-    return ", ".join(f"{key} {value}" for key, value in settings.items() if key in ("hold", "stop")) or PAPER_LOSS
+    """The loss a folder's runs were trained with: "hold 10", "stop 10", "ownstop 30", or the paper's loss."""
+    return ", ".join(f"{key} {value}" for key, value in settings.items() if key in ("hold", "stop", "ownstop")) or PAPER_LOSS
 
 
 def plot_task_all(results_root: Path, task: str):
@@ -262,7 +264,7 @@ def plot_task_all(results_root: Path, task: str):
 
 
 def draw_compare(path: Path, task: str, note: str, runs: dict, unfinished: dict, styles: dict, mixed_losses=False):
-    """Draw the nine panels and write them to path. runs, unfinished and styles have one entry
+    """Draw the ten panels and write them to path. runs, unfinished and styles have one entry
     for each line of the figure: a gate, or with mixed_losses a model with its loss setting.
     While no run has finished, the figure is the training loss alone. Returns path."""
     if not runs:
@@ -279,8 +281,8 @@ def draw_compare(path: Path, task: str, note: str, runs: dict, unfinished: dict,
     test_length, max_train = reference["paper_test_length"], reference["max_train_digits"]
     oracle_loops = reference["oracle_loops"][reference["lengths"].index(test_length)]
 
-    # Three columns: accuracy by length (panels 1 to 4), loop by loop (5 to 8), loss and legend.
-    fig = plt.figure(figsize=(16, 10.5))
+    # Three columns: accuracy by length (panels 1 to 5), loop by loop (6 to 9), loss and legend.
+    fig = plt.figure(figsize=(16, 12))
     columns = fig.add_gridspec(1, 3, wspace=0.2, left=0.05, right=0.98, top=0.91, bottom=0.06)
     left, middle, right = (columns[0, i].subgridspec(rows, 1, hspace=0.3)
                            for i, rows in enumerate([len(LENGTH_PANELS), 4, 2]))
@@ -294,20 +296,24 @@ def draw_compare(path: Path, task: str, note: str, runs: dict, unfinished: dict,
     ax_legend = fig.add_subplot(right[1])
 
     train_oracle_loops = None  # T(n) at the longest training length, if a run saved that curve
+    rules_drawn = set()        # a run that was evaluated before a rule was added has no line for it
     for name, (color, linestyle) in styles.items():
         if name not in runs:
             continue
         seeds = runs[name]
-        # Panels 1 to 4: accuracy against input length.
+        # Panels 1 to 5: accuracy against input length.
         for ax, (rule, _) in zip(length_axes, LENGTH_PANELS):
-            draw_seeds(ax, seeds[0]["lengths"], [run["accuracy"][rule] for run in seeds], color, linestyle)
-        # Panel 5: accuracy loop by loop at the longest training length.
+            accuracies = [run["accuracy"][rule] for run in seeds if rule in run["accuracy"]]
+            if accuracies:
+                draw_seeds(ax, seeds[0]["lengths"], accuracies, color, linestyle)
+                rules_drawn.add(rule)
+        # Panel 6: accuracy loop by loop at the longest training length.
         curves = [run["curves"][str(max_train)] for run in seeds if str(max_train) in run["curves"]]
         if curves:
             train_oracle_loops = curves[0]["oracle_loops"]
             loops = np.arange(1, len(curves[0]["accuracy"]) + 1)
             draw_seeds(ax_train_accuracy, loops, [c["accuracy"] for c in curves], color, linestyle)
-        # Panels 6 to 8: what happens loop by loop at the paper's test length.
+        # Panels 7 to 9: what happens loop by loop at the paper's test length.
         curves = [run["curves"][str(test_length)] for run in seeds if str(test_length) in run["curves"]]
         if curves:
             loops = np.arange(1, len(curves[0]["accuracy"]) + 1)
@@ -316,7 +322,10 @@ def draw_compare(path: Path, task: str, note: str, runs: dict, unfinished: dict,
             draw_seeds(ax_update, loops[1:], [c["update"][1:] for c in curves], color, linestyle)
             draw_seeds(ax_gate, loops, [c["gate"] for c in curves], color, linestyle)
 
-    for ax, (_, title) in zip(length_axes, LENGTH_PANELS):
+    for ax, (rule, title) in zip(length_axes, LENGTH_PANELS):
+        if rule not in rules_drawn:
+            ax.text(0.5, 0.5, "these runs were evaluated before this rule was added", ha="center", va="center",
+                    transform=ax.transAxes, fontsize=9.5, color=INK_SECONDARY)
         ax.axvspan(1, max_train, color=TRAIN_BAND, zorder=0)
         ax.axvline(test_length, color=INK_SECONDARY, linestyle="--", linewidth=1)
         ax.set_ylim(-0.03, 1.03)
@@ -336,35 +345,38 @@ def draw_compare(path: Path, task: str, note: str, runs: dict, unfinished: dict,
     ax_update.set_yscale("log")
     # Converged stopping reads an example at its first loop below this line (panel 4 is the result).
     ax_update.axhline(reference["converge_eps"], color=INK_SECONDARY, linestyle="-.", linewidth=1)
-    style_axis(ax_train_accuracy, f"5  Accuracy after each loop, input length {max_train} (longest in training)",
+    # gate_closed stopping reads an example at its first loop below this line (panel 5 is the result).
+    ax_gate.axhline(GATE_CLOSED, color=INK_SECONDARY, linestyle="-.", linewidth=1)
+    style_axis(ax_train_accuracy, f"6  Accuracy after each loop, input length {max_train} (longest in training)",
                ylabel="accuracy")
-    style_axis(ax_accuracy, f"6  Same, input length {test_length} (paper's test length)", ylabel="accuracy")
-    style_axis(ax_update, f"7  Relative update size |h_new - h| / |h|, input length {test_length}", ylabel="update")
-    style_axis(ax_gate, f"8  Mean gate value in each loop, input length {test_length}", xlabel="loop", ylabel="gate z")
+    style_axis(ax_accuracy, f"7  Same, input length {test_length} (paper's test length)", ylabel="accuracy")
+    style_axis(ax_update, f"8  Relative update size |h_new - h| / |h|, input length {test_length}", ylabel="update")
+    style_axis(ax_gate, f"9  Mean gate value in each loop, input length {test_length}", xlabel="loop", ylabel="gate z")
     for ax in (*length_axes[:-1], ax_accuracy, ax_update):  # the panel below shows the shared x-axis
         ax.tick_params(labelbottom=False)
     fig.align_ylabels([ax_train_accuracy, ax_accuracy, ax_update, ax_gate])
 
     # With HOLD or STOP a run's loss has more terms than the paper's loss, so the levels differ.
     draw_loss(ax_loss, runs, unfinished, styles,
-              "9  Training loss (each line: the loss it was trained with)" if mixed_losses else "9  Training loss")
+              "10  Training loss (each line: the loss it was trained with)" if mixed_losses else "10  Training loss")
 
     # One legend for the whole figure, in the free cell at the bottom right.
     ax_legend.axis("off")
     oracle_label = "T(n): the loop where oracle stopping reads\n"
     if train_oracle_loops is None:
-        oracle_label += f"({oracle_loops} in panels 6 to 8)"
+        oracle_label += f"({oracle_loops} in panels 7 to 9)"
     else:
-        oracle_label += f"({train_oracle_loops} in panel 5, {oracle_loops} in panels 6 to 8)"
+        oracle_label += f"({train_oracle_loops} in panel 6, {oracle_loops} in panels 7 to 9)"
     handles = line_handles(runs, unfinished, styles) + [
         Patch(color=TRAIN_BAND, label=f"training lengths (1 to {max_train})"),
         Line2D([], [], color=INK_SECONDARY, linestyle="--", linewidth=1, label=f"paper's test length ({test_length})"),
         Line2D([], [], color=INK_SECONDARY, linestyle=":", linewidth=1.2, label=oracle_label),
         Line2D([], [], color=INK_SECONDARY, linestyle="-.", linewidth=1,
-               label=f"update {reference['converge_eps']:g}: below it, converged stopping reads"),
+               label=f"below this line a stopping rule reads: converged at\nupdate {reference['converge_eps']:g} (panel 8), "
+                     f"gate_closed at gate {GATE_CLOSED:g} (panel 9)"),
     ]
     if unfinished:
-        handles.append(Line2D([], [], color=INK_SECONDARY, linewidth=1, label="thin line in panel 9: an unfinished run"))
+        handles.append(Line2D([], [], color=INK_SECONDARY, linewidth=1, label="thin line in panel 10: an unfinished run"))
     lines = "Model, loss setting" if mixed_losses else "Gates"
     ax_legend.legend(handles=handles, loc="upper left", frameon=False, fontsize=10, labelcolor=INK,
                      title=f"{lines} (line = mean over seeds, band = min to max)", title_fontsize=10,
@@ -390,9 +402,10 @@ def summary_rows(results_root: Path) -> list:
                 continue
             seeds = runs[gate]
             row = {"task": task, "gate": gate, "n_seeds": len(seeds), "test_length": seeds[0]["paper_test_length"]}
-            for rule in STOPPING_RULES:
-                values = [accuracy_at_test_length(run, rule) for run in seeds]
-                row[f"{rule}_mean"], row[f"{rule}_std"] = float(np.mean(values)), float(np.std(values))
+            for rule in STOPPING_RULES:  # NaN if every seed was evaluated before the rule was added
+                values = [accuracy_at_test_length(run, rule) for run in seeds if rule in run["accuracy"]]
+                row[f"{rule}_mean"] = float(np.mean(values)) if values else float("nan")
+                row[f"{rule}_std"] = float(np.std(values)) if values else float("nan")
             rows.append(row)
     return rows
 
@@ -406,7 +419,8 @@ def plot_summary(results_root: Path):
         writer = csv.DictWriter(csv_file, fieldnames=list(rows[0]))
         writer.writeheader()
         for row in rows:
-            writer.writerow({k: f"{v:.4f}" if isinstance(v, float) else v for k, v in row.items()})
+            # An empty cell: no seed was evaluated with this stopping rule.
+            writer.writerow({k: ("" if np.isnan(v) else f"{v:.4f}") if isinstance(v, float) else v for k, v in row.items()})
 
     tasks = [task for task in TASKS if any(row["task"] == task for row in rows)]
     gates = [gate for gate in gate_styles(results_root) if any(row["gate"] == gate for row in rows)]
@@ -450,10 +464,12 @@ def print_summary(rows: list, rules=STOPPING_RULES):
     if not rows:
         print("no finished run yet, so there is no accuracy to report")
         return
-    print(f"\n{'task':15s} {'gate':14s} {'seeds':>5s} {'length':>6s}  " + "  ".join(f"{rule:>18s}" for rule in rules))
+    width = max(14, max(len(row["gate"]) for row in rows))  # the gate column is as wide as the longest gate name
+    print(f"\n{'task':15s} {'gate':{width}s} {'seeds':>5s} {'length':>6s}  " + "  ".join(f"{rule:>18s}" for rule in rules))
     for row in rows:
-        cells = "  ".join(f"{100 * row[f'{rule}_mean']:11.1f} +- {100 * row[f'{rule}_std']:3.1f}" for rule in rules)
-        print(f"{row['task']:15s} {row['gate']:14s} {row['n_seeds']:5d} {row['test_length']:6d}  {cells}")
+        cells = "  ".join(f"{'-':>18s}" if np.isnan(row[f"{rule}_mean"]) else
+                          f"{100 * row[f'{rule}_mean']:11.1f} +- {100 * row[f'{rule}_std']:3.1f}" for rule in rules)
+        print(f"{row['task']:15s} {row['gate']:{width}s} {row['n_seeds']:5d} {row['test_length']:6d}  {cells}")
 
 
 def plot_all(results_root: Path) -> list:
