@@ -10,12 +10,12 @@ Lines are gates. A gate keeps its color in every figure. With several seeds, the
 the mean and the shaded band reaches from the lowest to the highest seed.
 
 A run without a metrics.json has not finished. Only its training loss is drawn.
-Runs with --steps N, --hold H, --stop S, --ownstop K or --window W are in their own folder
+Runs with --steps N, --hold H, --stop S, --ownstop K, --loopcost C or --window W are in their own folder
 (results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/, results/window_W/, or a
 combination such as results/steps_N_stop_S/), which has the same figures. Their titles name the setting.
 
 compare.png never mixes folders. compare_all.png does: it has all runs with the same number of
-training steps, whatever their loss setting (--hold, --stop, --ownstop) and attention window (--window).
+training steps, whatever their loss setting (--hold, --stop, --ownstop, --loopcost) and attention window (--window).
 It is written only if at least two folders have such runs, into the folder that has only the
 number of steps in its name (results/ or results/steps_N/).
 """
@@ -218,8 +218,10 @@ def plot_task(results_root: Path, task: str):
 
 
 def loss_setting(settings: dict) -> str:
-    """The loss a folder's runs were trained with: "hold 10", "stop 10", "ownstop 30", or the paper's loss."""
-    return ", ".join(f"{key} {value}" for key, value in settings.items() if key in ("hold", "stop", "ownstop")) or PAPER_LOSS
+    """The loss a folder's runs were trained with: "hold 10", "stop 10", "ownstop 30",
+    "ownstop 30, loopcost 0.02", or the paper's loss."""
+    loss_keys = ("hold", "stop", "ownstop", "loopcost")
+    return ", ".join(f"{key} {value}" for key, value in settings.items() if key in loss_keys) or PAPER_LOSS
 
 
 def plot_task_all(results_root: Path, task: str):

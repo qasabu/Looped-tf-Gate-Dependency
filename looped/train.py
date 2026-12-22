@@ -1,10 +1,11 @@
 """Training loop: curriculum, AdamW, cosine learning-rate decay, optional EMA.
 
-This follows the original train.py of Fan et al. step by step, with three optional additions
-that are off by default: hold_loops (see loss_at_own_loop), stop_loops (see stop_loss) and
-own_stop_loops (see loss_at_own_stop), which trains without the task's loop count.
-The training code never looks inside a gate: gates are part of the model. The stop loss and
-the loss at the own stop only read the gate values the model returns.
+This follows the original train.py of Fan et al. step by step, with optional additions that
+are off by default: hold_loops (see loss_at_own_loop), stop_loops (see stop_loss),
+own_stop_loops (see loss_at_own_stop), which trains without the task's loop count, and
+loop_cost (see loops_used), which makes every loop before the model's own stop cost a little.
+The training code never looks inside a gate: gates are part of the model. The stop loss, the
+loss at the own stop and the loop cost only read the gate values the model returns.
 """
 
 import csv
@@ -92,6 +93,22 @@ def loss_at_own_stop(logits, gate, batch):
     return F.cross_entropy(read_logits[keep], batch.y[keep]), closed.float().mean(), mean_loop
 
 
+def loops_used(gate, batch):
+    """How many loops each example runs before its gate closes, in a form that has a gradient.
+    The loop where loss_at_own_stop reads is a whole number that the model picked, so a cost on
+    it would train nothing. Here, with z_k the gate value of the example in loop k (the mean
+    over its mask positions; 1 = open, 0 = closed), the example is still running in loop k with
+    the weight z_1 * z_2 * ... * z_k, and the loops used are the sum of these weights over all
+    loops. For a gate that is fully open and then fully closed this is the number of open
+    loops. A cost on it pushes the gate to close earlier. The idea of a cost per step of
+    computation comes from the ponder cost of Adaptive Computation Time (Graves, arXiv
+    1603.08983). The task's loop count batch.n_loops is not used.
+    gate: (n_loops, B, T). Returns (B,)."""
+    keep = batch.mask == 1
+    gate_of_example = (gate * keep).sum(dim=-1) / keep.sum(dim=-1)  # (n_loops, B)
+    return gate_of_example.cumprod(dim=0).sum(dim=0)
+
+
 def train(model, task, cfg: dict, run_dir, device):
     """Train `model` in place on `task` (a module from looped.tasks). cfg is the config's `train`
     block. Writes train_log.csv to run_dir. With cfg["ema"], the model holds the EMA weights
@@ -100,9 +117,12 @@ def train(model, task, cfg: dict, run_dir, device):
     hold_loops = cfg.get("hold_loops", 0)  # 0 = the loss of Fan et al.
     stop_loops = cfg.get("stop_loops", 0)  # 0 = no stop loss
     own_stop_loops = cfg.get("own_stop_loops", 0)  # 0 = each example is read at the task's loop count
+    loop_cost = cfg.get("loop_cost", 0.0)  # 0 = loops are free
     if own_stop_loops and (hold_loops or stop_loops):
         raise ValueError("own_stop_loops reads each example where its own gate closes. hold_loops and "
                          "stop_loops use the task's loop count and cannot be combined with it.")
+    if loop_cost and not own_stop_loops:
+        raise ValueError("loop_cost is a cost on the loops before the model's own stop. It needs own_stop_loops.")
     extra_loops = max(hold_loops, stop_loops)
     decay_start = decay_start_step(interval, max_digits)
 
@@ -116,7 +136,9 @@ def train(model, task, cfg: dict, run_dir, device):
         log = csv.writer(log_file)
         # With the stop loss, "loss" is the sum and two more columns hold its parts. With the loss
         # at the own stop, two more columns say how many gates closed and at which loop on average.
+        # With a loop cost, "loss" is again the sum: the answer loss and the loops used follow.
         more_columns = ["answer_loss", "stop_loss"] if stop_loops else ["closed", "stop_loop"] if own_stop_loops else []
+        more_columns += ["answer_loss", "loops_used"] if loop_cost else []
         log.writerow(["step", "loss", "max_digits", "lr"] + more_columns)
 
         for step in range(steps):
@@ -129,6 +151,13 @@ def train(model, task, cfg: dict, run_dir, device):
                 # No loop count from the task: every example gets the same number of loops.
                 output = model(batch.x, n_loops=own_stop_loops)
                 loss, more["closed"], more["stop_loop"] = loss_at_own_stop(output.logits, output.gate, batch)
+                if loop_cost:
+                    if not output.gate.requires_grad:
+                        raise ValueError("The loop cost trains the model through its gate values, and this model "
+                                         "has no gate values during training.")
+                    # A share of the loops the step ran, so that loop_cost is the price of using all of them.
+                    more["answer_loss"], more["loops_used"] = loss, loops_used(output.gate, batch).mean()
+                    loss = more["answer_loss"] + loop_cost * more["loops_used"] / own_stop_loops
             else:
                 # The original runs two more loops than needed; they get no gradient, so we skip them.
                 output = model(batch.x, n_loops=int(batch.n_loops.max()) + extra_loops)

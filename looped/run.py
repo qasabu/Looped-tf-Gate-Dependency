@@ -1,12 +1,13 @@
 """One run: train -> evaluate -> save -> refresh figures.
 
-    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--hold H] [--stop S] [--ownstop K] [--window W] [--smoke]
+    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--hold H] [--stop S] [--ownstop K] [--loopcost C] [--window W] [--smoke]
 
 The run folder results/<task>/<gate>/seed<k>/ gets config.yaml, train_log.csv, metrics.json
 and model.pt. Running the same task, gate and seed again overwrites the folder. A run with
---steps N, --hold H, --stop S, --ownstop K or --window W goes to its own folder instead:
-results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/, results/window_W/ or a
-combination such as results/steps_N_stop_S/, each with the same layout.
+--steps N, --hold H, --stop S, --ownstop K, --loopcost C or --window W goes to its own folder
+instead: results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/,
+results/window_W/ or a combination such as results/steps_N_stop_S/ or
+results/ownstop_K_loopcost_C/, each with the same layout.
 """
 
 import argparse
@@ -21,7 +22,7 @@ import yaml
 
 from looped import plots
 from looped.evaluate import evaluate
-from looped.gates import available_gates
+from looped.gates import available_gates, build_gate
 from looped.model import LoopedTransformer
 from looped.tasks import TASKS
 from looped.train import max_digits_at, pick_device, set_seed, train
@@ -31,7 +32,8 @@ WANDB_PROJECT = "looped-tf-gates"  # override with the environment variable WAND
 
 
 def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: int | None = None,
-                stop: int | None = None, window: int | None = None, ownstop: int | None = None) -> dict:
+                stop: int | None = None, window: int | None = None, ownstop: int | None = None,
+                loopcost: float | None = None) -> dict:
     """Read configs/<task>.yaml and apply the command-line overrides."""
     config = yaml.safe_load((CONFIG_DIR / f"{task}.yaml").read_text())
     if steps is not None:
@@ -45,6 +47,9 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: 
     # Not in the paper either: train without the task's loop count. Every step runs `ownstop`
     # loops and each example is read where its own gate closes (see train.py).
     config["train"]["own_stop_loops"] = ownstop or 0
+    # With ownstop only: every loop before the model's own stop costs a little. `loopcost` is what
+    # the loss adds for an example that uses all `ownstop` loops (see train.py).
+    config["train"]["loop_cost"] = loopcost or 0.0
     if window:  # not in the paper either: attention reaches only the nearest rows (see block.py)
         config["model"]["window"] = window
     if smoke:  # a quick end-to-end test of the code, not a result
@@ -59,30 +64,43 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: 
 
 
 def results_root(smoke: bool = False, steps: int | None = None, hold: int | None = None,
-                 stop: int | None = None, window: int | None = None, ownstop: int | None = None) -> Path:
+                 stop: int | None = None, window: int | None = None, ownstop: int | None = None,
+                 loopcost: float | None = None) -> Path:
     """The folder that holds the runs and their figures. Runs with --steps, --hold, --stop,
-    --ownstop or --window have their own folder, so they never overwrite a run with the paper's
-    training and never share compare.png with one."""
+    --ownstop, --loopcost or --window have their own folder, so they never overwrite a run with
+    the paper's training and never share compare.png with one."""
     if smoke:
         return Path("results_smoke")
-    settings = {"steps": steps, "hold": hold, "stop": stop, "ownstop": ownstop, "window": window}
+    settings = {"steps": steps, "hold": hold, "stop": stop, "ownstop": ownstop,
+                "loopcost": loopcost and f"{loopcost:g}", "window": window}  # 0.020 and 0.02 are one folder
     variant = "_".join(f"{name}_{value}" for name, value in settings.items() if value)
     return Path("results") / variant if variant else Path("results")
 
 
+def gate_acts_in_training(gate: str) -> bool:
+    """False for a gate that returns no value during training (none, fixed_point_at_test)."""
+    state = torch.zeros(1, 2, 8)  # any size will do: whether a gate acts does not depend on it
+    return build_gate(gate, 8).train()(h_prev=state, proposal=state + 1, x_emb=state, step=0) is not None
+
+
 def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool = False,
         hold: int | None = None, stop: int | None = None, window: int | None = None,
-        ownstop: int | None = None) -> dict:
+        ownstop: int | None = None, loopcost: float | None = None) -> dict:
     """Train and evaluate one model. Returns the content of metrics.json."""
     if stop and gate == "none":
         raise SystemExit("--stop trains a gate to close, and the gate 'none' has nothing to train. Choose another gate.")
     if ownstop and (hold or stop):
         raise SystemExit("--ownstop reads each example where its own gate closes. --hold and --stop use the "
                          "task's loop count, so they cannot be combined with it.")
-    config = load_config(task, steps, smoke, hold, stop, window, ownstop)
+    if loopcost and not ownstop:
+        raise SystemExit("--loopcost is a cost on the loops before the model's own stop. It needs --ownstop.")
+    if loopcost and not gate_acts_in_training(gate):
+        raise SystemExit(f"--loopcost trains the model through its gate values, and the gate '{gate}' gives "
+                         "none during training. Choose another gate.")
+    config = load_config(task, steps, smoke, hold, stop, window, ownstop, loopcost)
     config["gate"], config["seed"] = gate, seed
 
-    root = results_root(smoke, steps, hold, stop, window, ownstop)
+    root = results_root(smoke, steps, hold, stop, window, ownstop, loopcost)
     run_dir = root / task / gate / f"seed{seed}"
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True)
@@ -130,8 +148,11 @@ if __name__ == "__main__":
     parser.add_argument("--ownstop", type=int, default=None,
                         help="train without the task's loop count: run this many loops and read each example "
                              "where its own gate closes")
+    parser.add_argument("--loopcost", type=float, default=None,
+                        help="with --ownstop: what the loss adds for an example that uses all the loops")
     parser.add_argument("--window", type=int, default=None,
                         help="attention reaches only the row itself and the rows right before it, this many rows in all")
     parser.add_argument("--smoke", action="store_true", help="50 steps on CPU, small evaluation, output in results_smoke/")
     args = parser.parse_args()
-    run(args.task, args.gate, args.seed, args.steps, args.smoke, args.hold, args.stop, args.window, args.ownstop)
+    run(args.task, args.gate, args.seed, args.steps, args.smoke, args.hold, args.stop, args.window, args.ownstop,
+        args.loopcost)
