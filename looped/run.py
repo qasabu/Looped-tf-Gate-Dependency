@@ -1,13 +1,13 @@
 """One run: train -> evaluate -> save -> refresh figures.
 
-    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--hold H] [--stop S] [--ownstop K] [--loopcost C] [--window W] [--keep N] [--smoke]
+    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--hold H] [--stop S] [--ownstop K] [--loopcost C] [--wrongstop C] [--window W] [--keep N] [--smoke]
 
 The run folder results/<task>/<gate>/seed<k>/ gets config.yaml, train_log.csv, metrics.json
 and model.pt. Running the same task, gate and seed again overwrites the folder. A run with
---steps N, --hold H, --stop S, --ownstop K, --loopcost C, --window W or --keep N goes to its
-own folder instead: results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/,
-results/window_W/, results/keep_N/ or a combination such as results/steps_N_stop_S/ or
-results/ownstop_K_loopcost_C/, each with the same layout. With --keep the run folder also
+--steps N, --hold H, --stop S, --ownstop K, --loopcost C, --wrongstop C, --window W or --keep N
+goes to its own folder instead: results/steps_N/, results/hold_H/, results/stop_S/,
+results/ownstop_K/, results/window_W/, results/keep_N/ or a combination such as
+results/steps_N_stop_S/ or results/ownstop_K_loopcost_C_wrongstop_C/, each with the same layout. With --keep the run folder also
 gets checks.csv and checkpoints/, and model.pt and metrics.json are those of the best checked
 model (see train.py).
 """
@@ -40,7 +40,7 @@ def longest_training_length(train_cfg: dict) -> int:
 
 def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: int | None = None,
                 stop: int | None = None, window: int | None = None, ownstop: int | None = None,
-                loopcost: float | None = None, keep: int | None = None) -> dict:
+                loopcost: float | None = None, keep: int | None = None, wrongstop: float | None = None) -> dict:
     """Read configs/<task>.yaml and apply the command-line overrides."""
     config = yaml.safe_load((CONFIG_DIR / f"{task}.yaml").read_text())
     if steps is not None:
@@ -57,6 +57,9 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: 
     # With ownstop only: every loop before the model's own stop costs a little. `loopcost` is what
     # the loss adds for an example that uses all `ownstop` loops (see train.py).
     config["train"]["loop_cost"] = loopcost or 0.0
+    # With ownstop only: a closed gate costs while the answer is wrong. `wrongstop` is the weight of
+    # that term in the loss (see wrong_stop in train.py).
+    config["train"]["wrong_stop_cost"] = wrongstop or 0.0
     # Not in the paper either: save and check the model every `keep` steps, and end with the best
     # checked model in place of the last one (see train.py).
     config["train"]["keep_every"] = keep or 0
@@ -72,14 +75,15 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: 
 
 def results_root(smoke: bool = False, steps: int | None = None, hold: int | None = None,
                  stop: int | None = None, window: int | None = None, ownstop: int | None = None,
-                 loopcost: float | None = None, keep: int | None = None) -> Path:
+                 loopcost: float | None = None, keep: int | None = None, wrongstop: float | None = None) -> Path:
     """The folder that holds the runs and their figures. Runs with --steps, --hold, --stop,
-    --ownstop, --loopcost, --window or --keep have their own folder, so they never overwrite a
-    run with the paper's training and never share compare.png with one."""
+    --ownstop, --loopcost, --wrongstop, --window or --keep have their own folder, so they never
+    overwrite a run with the paper's training and never share compare.png with one."""
     if smoke:
         return Path("results_smoke")
     settings = {"steps": steps, "hold": hold, "stop": stop, "ownstop": ownstop,
-                "loopcost": loopcost and f"{loopcost:g}", "window": window, "keep": keep}  # 0.020 and 0.02 are one folder
+                "loopcost": loopcost and f"{loopcost:g}", "wrongstop": wrongstop and f"{wrongstop:g}",  # 0.020 and 0.02 are one folder
+                "window": window, "keep": keep}
     variant = "_".join(f"{name}_{value}" for name, value in settings.items() if value)
     return Path("results") / variant if variant else Path("results")
 
@@ -92,7 +96,8 @@ def gate_acts_in_training(gate: str) -> bool:
 
 def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool = False,
         hold: int | None = None, stop: int | None = None, window: int | None = None,
-        ownstop: int | None = None, loopcost: float | None = None, keep: int | None = None) -> dict:
+        ownstop: int | None = None, loopcost: float | None = None, keep: int | None = None,
+        wrongstop: float | None = None) -> dict:
     """Train and evaluate one model. Returns the content of metrics.json."""
     if stop and gate == "none":
         raise SystemExit("--stop trains a gate to close, and the gate 'none' has nothing to train. Choose another gate.")
@@ -101,13 +106,17 @@ def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool =
                          "task's loop count, so they cannot be combined with it.")
     if loopcost and not ownstop:
         raise SystemExit("--loopcost is a cost on the loops before the model's own stop. It needs --ownstop.")
-    if loopcost and not gate_acts_in_training(gate):
-        raise SystemExit(f"--loopcost trains the model through its gate values, and the gate '{gate}' gives "
-                         "none during training. Choose another gate.")
-    config = load_config(task, steps, smoke, hold, stop, window, ownstop, loopcost, keep)
+    if wrongstop and not ownstop:
+        raise SystemExit("--wrongstop is a cost on a closed gate while the answer is wrong, for a model that is "
+                         "read at its own stop. It needs --ownstop.")
+    for option, value in (("--loopcost", loopcost), ("--wrongstop", wrongstop)):
+        if value and not gate_acts_in_training(gate):
+            raise SystemExit(f"{option} trains the model through its gate values, and the gate '{gate}' gives "
+                             "none during training. Choose another gate.")
+    config = load_config(task, steps, smoke, hold, stop, window, ownstop, loopcost, keep, wrongstop)
     config["gate"], config["seed"] = gate, seed
 
-    root = results_root(smoke, steps, hold, stop, window, ownstop, loopcost, keep)
+    root = results_root(smoke, steps, hold, stop, window, ownstop, loopcost, keep, wrongstop)
     run_dir = root / task / gate / f"seed{seed}"
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True)
@@ -140,6 +149,7 @@ def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool =
     torch.save(model.state_dict(), run_dir / "model.pt")
 
     compare_png = plots.plot_task(root, task)
+    plots.plot_training(root, task)
     plots.plot_task_all(root, task)  # written only if other loss settings have runs with these steps
     plots.plot_summary(root)
 
@@ -166,6 +176,8 @@ if __name__ == "__main__":
                              "where its own gate closes")
     parser.add_argument("--loopcost", type=float, default=None,
                         help="with --ownstop: what the loss adds for an example that uses all the loops")
+    parser.add_argument("--wrongstop", type=float, default=None,
+                        help="with --ownstop: the weight of the cost on a closed gate while the answer is wrong")
     parser.add_argument("--window", type=int, default=None,
                         help="attention reaches only the row itself and the rows right before it, this many rows in all")
     parser.add_argument("--keep", type=int, default=None,
@@ -174,4 +186,4 @@ if __name__ == "__main__":
     parser.add_argument("--smoke", action="store_true", help="50 steps on CPU, small evaluation, output in results_smoke/")
     args = parser.parse_args()
     run(args.task, args.gate, args.seed, args.steps, args.smoke, args.hold, args.stop, args.window, args.ownstop,
-        args.loopcost, args.keep)
+        args.loopcost, args.keep, args.wrongstop)

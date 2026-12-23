@@ -13,6 +13,7 @@
 #   STOP         extra loops in which the gate is trained to stay closed, or empty for no stop loss
 #   OWNSTOP      loops per training step when each example is read where its own gate closes, or empty
 #   LOOPCOST     with OWNSTOP: what the loss adds for an example that uses all the loops, or empty for free loops
+#   WRONGSTOP    with OWNSTOP: the weight of the cost on a closed gate while the answer is wrong, or empty for none
 #   WINDOW       rows that attention reaches (the row itself and the rows right before it), or empty for all
 #   KEEP         steps between two saved and checked models; the run ends with the best one. Empty: the last model
 #   SKIP_DONE    non-empty: do not repeat runs that already finished
@@ -67,6 +68,9 @@ if [ -n "${OWNSTOP:-}" ]; then
 fi
 if [ -n "${LOOPCOST:-}" ]; then
     options="$options --loopcost $LOOPCOST"
+fi
+if [ -n "${WRONGSTOP:-}" ]; then
+    options="$options --wrongstop $WRONGSTOP"
 fi
 if [ -n "${WINDOW:-}" ]; then
     options="$options --window $WINDOW"

@@ -43,7 +43,7 @@ def test_the_loops_used_have_a_gradient_that_asks_every_running_loop_to_close():
 
 def test_training_with_a_loop_cost_logs_the_answer_loss_and_the_loops_used(tmp_path):
     rows, _ = tiny_training(tmp_path, own_stop_loops=6, loop_cost=0.3)
-    assert list(rows[0]) == ["step", "loss", "max_digits", "lr", "closed", "stop_loop", "answer_loss", "loops_used"]
+    assert list(rows[0])[6:] == ["closed", "stop_loop", "answer_loss", "loops_used"]
     for row in rows:
         assert 0.0 <= float(row["loops_used"]) <= 6.0
         # The cost is the share of the 6 loops that were used, times loop_cost.

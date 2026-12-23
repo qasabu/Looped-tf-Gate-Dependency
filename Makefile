@@ -39,6 +39,12 @@ OWNSTOP ?=
 # all OWNSTOP loops (0.02 is small against a wrong answer). It needs a gate that acts during
 # training. These runs go to results/ownstop_<OWNSTOP>_loopcost_<LOOPCOST>/ (or a combination).
 LOOPCOST ?=
+# WRONGSTOP goes with OWNSTOP too: a closed gate costs while the answer is wrong. With OWNSTOP
+# alone, a model that stops too early is only asked for the right answer at that loop, and nothing
+# asks it to go on. The value is the weight of this cost in the loss: with WRONGSTOP=1, a model
+# that stands still on wrong answers in every loop pays its answer loss once more. It needs a gate
+# that acts during training. These runs go to results/ownstop_<OWNSTOP>_wrongstop_<WRONGSTOP>/ (or a combination).
+WRONGSTOP ?=
 # WINDOW is not in the paper either: attention reaches only the row itself and the rows right
 # before it, WINDOW rows in all (WINDOW=2: itself and one row before). Information then moves at
 # most WINDOW - 1 rows per loop. These runs go to results/window_<WINDOW>/ (or a combination).
@@ -67,10 +73,10 @@ list-gates:
 
 # Without GATE a menu asks for the gate, and for the task unless TASK is set. TASK=all runs all six.
 run-gate:
-	$(PYTHON) -m looped.cli run-gate $(if $(GATE),--gate $(GATE)) $(if $(TASK),--tasks $(TASK)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(HOLD),--hold $(HOLD)) $(if $(STOP),--stop $(STOP)) $(if $(OWNSTOP),--ownstop $(OWNSTOP)) $(if $(LOOPCOST),--loopcost $(LOOPCOST)) $(if $(WINDOW),--window $(WINDOW)) $(if $(KEEP),--keep $(KEEP)) $(if $(SKIP_DONE),--skip-done)
+	$(PYTHON) -m looped.cli run-gate $(if $(GATE),--gate $(GATE)) $(if $(TASK),--tasks $(TASK)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(HOLD),--hold $(HOLD)) $(if $(STOP),--stop $(STOP)) $(if $(OWNSTOP),--ownstop $(OWNSTOP)) $(if $(LOOPCOST),--loopcost $(LOOPCOST)) $(if $(WRONGSTOP),--wrongstop $(WRONGSTOP)) $(if $(WINDOW),--window $(WINDOW)) $(if $(KEEP),--keep $(KEEP)) $(if $(SKIP_DONE),--skip-done)
 
 run-all:
-	$(PYTHON) -m looped.cli run-all $(if $(TASKS),--tasks $(TASKS)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(HOLD),--hold $(HOLD)) $(if $(STOP),--stop $(STOP)) $(if $(OWNSTOP),--ownstop $(OWNSTOP)) $(if $(LOOPCOST),--loopcost $(LOOPCOST)) $(if $(WINDOW),--window $(WINDOW)) $(if $(KEEP),--keep $(KEEP)) $(if $(SKIP_DONE),--skip-done)
+	$(PYTHON) -m looped.cli run-all $(if $(TASKS),--tasks $(TASKS)) --seeds $(SEEDS) $(if $(STEPS),--steps $(STEPS)) $(if $(HOLD),--hold $(HOLD)) $(if $(STOP),--stop $(STOP)) $(if $(OWNSTOP),--ownstop $(OWNSTOP)) $(if $(LOOPCOST),--loopcost $(LOOPCOST)) $(if $(WRONGSTOP),--wrongstop $(WRONGSTOP)) $(if $(WINDOW),--window $(WINDOW)) $(if $(KEEP),--keep $(KEEP)) $(if $(SKIP_DONE),--skip-done)
 
 # Gate "none" with exactly the paper's settings: on parity, or on all six tasks with TASKS=all.
 reproduce:
@@ -119,7 +125,7 @@ cluster-setup: cluster-check
 # by accident. To run several tasks, queue one job per task.
 # The cluster runs the branch you are on, at your last pushed commit. A job reads gates and configs
 # while it runs, so the cluster's code is not changed while one of your jobs runs or waits on other code.
-# Other variables: GATE (empty = every gate), SEEDS, STEPS, HOLD, STOP, OWNSTOP, LOOPCOST, WINDOW, KEEP, SKIP_DONE; plus TIME.
+# Other variables: GATE (empty = every gate), SEEDS, STEPS, HOLD, STOP, OWNSTOP, LOOPCOST, WRONGSTOP, WINDOW, KEEP, SKIP_DONE; plus TIME.
 # No CPU or memory request: the cluster assigns both per GPU and rejects a job that sets --cpus-per-task.
 cluster-run: cluster-check
 	@test "$(words $(TASK))" = 1 -a -n "$(filter $(TASK),$(TASK_NAMES))" || { \
@@ -152,7 +158,7 @@ cluster-run: cluster-check
 		git switch -q -C $(BRANCH) origin/$(BRANCH); \
 		echo "The cluster runs $(BRANCH) at $$(git log -1 --format="%h %s")"; \
 		mkdir -p logs; \
-		CLUSTER_DIR=$(CLUSTER_DIR) COMMIT=$(COMMIT) GATE=$(GATE) TASK=$(TASK) SEEDS=$(SEEDS) STEPS=$(STEPS) HOLD=$(HOLD) STOP=$(STOP) OWNSTOP=$(OWNSTOP) LOOPCOST=$(LOOPCOST) WINDOW=$(WINDOW) KEEP=$(KEEP) SKIP_DONE=$(SKIP_DONE) PARALLEL_TEST=$(PARALLEL_TEST) \
+		CLUSTER_DIR=$(CLUSTER_DIR) COMMIT=$(COMMIT) GATE=$(GATE) TASK=$(TASK) SEEDS=$(SEEDS) STEPS=$(STEPS) HOLD=$(HOLD) STOP=$(STOP) OWNSTOP=$(OWNSTOP) LOOPCOST=$(LOOPCOST) WRONGSTOP=$(WRONGSTOP) WINDOW=$(WINDOW) KEEP=$(KEEP) SKIP_DONE=$(SKIP_DONE) PARALLEL_TEST=$(PARALLEL_TEST) \
 		sbatch --account=$(CLUSTER_ACCOUNT) --time=$(TIME) --gpus=$(CLUSTER_GPU):1 \
 			--job-name=looped --output=logs/slurm-%j.out cluster/job.sh'
 

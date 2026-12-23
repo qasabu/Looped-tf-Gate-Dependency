@@ -91,13 +91,13 @@ def test_the_loss_trains_only_the_read_out_of_the_loop_where_the_gate_closes():
 
 
 def tiny_training(tmp_path, gate="fixed_point", **loss_options):
-    """Three training steps of a tiny parity model with the attention window. Returns the rows of
-    its training log and the trained model."""
+    """Three training steps (or `steps`) of a tiny parity model with the attention window.
+    Returns the rows of its training log and the trained model."""
     torch.manual_seed(0)
     np.random.seed(0)  # the task draws its batches from NumPy
     task = TASKS["parity"]
     model = LoopedTransformer(task.VOCAB_SIZE, task.EMBEDDING, d_model=16, n_layer=1, n_head=2, gate=gate, window=2)
-    cfg = dict(steps=3, batch_size=4, lr=1e-4, max_digits=4, curriculum_interval=1, ema=False, **loss_options)
+    cfg = {**dict(steps=3, batch_size=4, lr=1e-4, max_digits=4, curriculum_interval=1, ema=False), **loss_options}
     train(model, task, cfg, tmp_path, torch.device("cpu"))
     with open(tmp_path / "train_log.csv", newline="") as log_file:
         return list(csv.DictReader(log_file)), model
@@ -105,7 +105,7 @@ def tiny_training(tmp_path, gate="fixed_point", **loss_options):
 
 def test_training_with_own_stop_logs_how_many_gates_closed_and_where(tmp_path):
     rows, _ = tiny_training(tmp_path, own_stop_loops=6)
-    assert list(rows[0]) == ["step", "loss", "max_digits", "lr", "closed", "stop_loop"]
+    assert list(rows[0]) == ["step", "loss", "max_digits", "lr", "grad_norm", "grad_norm_max", "closed", "stop_loop"]
     assert 0.0 <= float(rows[0]["closed"]) <= 1.0
 
 

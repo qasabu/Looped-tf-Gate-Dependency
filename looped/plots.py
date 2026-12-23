@@ -3,6 +3,7 @@ can recreate them at any time.
 
     results/<task>/compare.png       the gates on one task, ten panels
     results/<task>/compare_all.png   the same panels, with the runs of every loss setting
+    results/<task>/training.png      the training logs of the task's runs, one panel for each column
     results/summary.png              tasks x gates heatmap at the paper's test length
     results/summary.csv              the same for all five stopping rules, mean and std over seeds
 
@@ -10,15 +11,16 @@ Lines are gates. A gate keeps its color in every figure. Up to SEED_LINES seeds 
 one thin line each, so that seeds which disagree stay visible. With more seeds, the line is
 the mean and the shaded band reaches from the lowest to the highest seed.
 
-A run without a metrics.json has not finished. Only its training loss is drawn.
-Runs with --steps N, --hold H, --stop S, --ownstop K, --loopcost C, --window W or --keep N are in their own
-folder (results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/, results/window_W/,
+A run without a metrics.json has not finished. Only its training loss is drawn, and its log in
+training.png.
+Runs with --steps N, --hold H, --stop S, --ownstop K, --loopcost C, --wrongstop C, --window W or --keep N
+are in their own folder (results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/, results/window_W/,
 results/keep_N/, or a combination such as results/steps_N_stop_S/), which has the same figures. Their
 titles name the setting.
 
 compare.png never mixes folders. compare_all.png does: it has all runs with the same number of
-training steps, whatever their training setting (--hold, --stop, --ownstop, --loopcost, --keep) and
-attention window (--window).
+training steps, whatever their training setting (--hold, --stop, --ownstop, --loopcost, --wrongstop,
+--keep) and attention window (--window).
 It is written only if at least two folders have such runs, into the folder that has only the
 number of steps in its name (results/ or results/steps_N/).
 """
@@ -63,17 +65,40 @@ LOSS_FLOOR = 1e-7  # the loss axis is logarithmic and cannot show zero: lower va
 VARIANT_PREFIXES = ("steps_", "hold_", "stop_", "ownstop_", "window_", "keep_")  # folders of runs that differ from the configs
 SEED_LINES = 5  # a gate with up to this many seeds is drawn as one line per seed, with more as mean and band
 # compare_all.png: the line style is the loss setting. Solid = the paper's loss, then in this order.
+# training.png: the columns of train_log.csv in the order of their panels, each with what it is
+# and whether its axis is logarithmic. A column that is not listed here gets a panel at the end.
+LOG_PANELS = {
+    "loss": ("the loss of the step; with a stop loss or a cost, the sum of the parts", True),
+    "answer_loss": ("the part of the loss that asks for the right answer", True),
+    "stop_loss": ("the part of the loss that trains the gate to close after the task's own loop", True),
+    "closed": ("share of the examples whose gate closed within the loops of the step", False),
+    "stop_loop": ("loop in which the gates closed, mean over the examples (1 = the first loop)", False),
+    "loops_used": ("loops before the gate closes, counted from the gate values, mean over the examples", False),
+    "wrong_stop": ("how much the gates are closed while the answer is wrong (wrong_stop in train.py)", True),
+    "grad_norm": ("gradient norm of the logged step, before clipping", True),
+    "grad_norm_max": ("largest gradient norm of all steps since the row before", True),
+    "lr": ("learning rate", False),
+    "max_digits": ("longest input length of the step (the curriculum)", False),
+}
+SEED_LINESTYLES = ["-", "--", ":", "-."]  # training.png: the seeds of a gate, in this order
 PAPER_LOSS = "paper's loss"
 LOSS_LINESTYLES = ["--", "-.", ":", (0, (5, 1, 1, 1, 1, 1))]
 
 
 # ---------------------------------------------------------------- reading the run folders
 
+def read_whole_log(run_dir: Path) -> dict:
+    """{column: values} for every column of the train_log.csv of one run."""
+    with open(run_dir / "train_log.csv", newline="") as log_file:
+        reader = csv.DictReader(log_file)
+        rows = list(reader)
+    return {column: np.array([float(row[column]) for row in rows]) for column in reader.fieldnames}
+
+
 def read_train_log(run_dir: Path):
     """(steps, losses) from the train_log.csv of one run."""
-    with open(run_dir / "train_log.csv", newline="") as log_file:
-        rows = list(csv.DictReader(log_file))
-    return np.array([float(row["step"]) for row in rows]), np.array([float(row["loss"]) for row in rows])
+    log = read_whole_log(run_dir)
+    return log["step"], log["loss"]
 
 
 def load_runs(task_dir: Path) -> dict:
@@ -246,11 +271,61 @@ def plot_task(results_root: Path, task: str):
                         runs, unfinished, gate_styles(results_root))
 
 
+def plot_training(results_root: Path, task: str):
+    """Write results/<task>/training.png: the training logs of the task's runs in this folder,
+    finished or not. One panel for each column of train_log.csv, all over the training step, so
+    that a jump in one column can be looked up in the others. A line is one run: the color is
+    the gate, the line style the seed. A row of a log is one training step (one batch), and
+    train.py writes one every LOG_EVERY steps. Returns the path, or None if the task has no log."""
+    logs = {}  # {(gate, seed): log}
+    for log_file in (results_root / task).glob("*/seed*/train_log.csv"):
+        logs[log_file.parent.parent.name, int(log_file.parent.name[len("seed"):])] = read_whole_log(log_file.parent)
+    if not logs:
+        return None
+    found = {column for log in logs.values() for column in log} - {"step"}
+    columns = [column for column in LOG_PANELS if column in found] + sorted(found - set(LOG_PANELS))
+    styles = gate_styles(results_root)
+    lines = []  # (gate, seed, color, linestyle), in the order of the legend
+    for gate, (color, _) in styles.items():
+        seeds = sorted(seed for run_gate, seed in logs if run_gate == gate)
+        lines += [(gate, seed, color, SEED_LINESTYLES[i % len(SEED_LINESTYLES)]) for i, seed in enumerate(seeds)]
+
+    legend_rows = -(-len(lines) // 3)
+    height = 1.55 * len(columns) + 0.9 + 0.25 * legend_rows
+    fig, axes = plt.subplots(len(columns), 1, figsize=(11, height), sharex=True, squeeze=False)
+    for ax, column in zip(axes[:, 0], columns):
+        what, logarithmic = LOG_PANELS.get(column, ("", False))
+        for gate, seed, color, linestyle in lines:
+            log = logs[gate, seed]
+            if column in log:
+                values = np.maximum(log[column], LOSS_FLOOR) if logarithmic else log[column]
+                ax.plot(log["step"], values, color=color, linestyle=linestyle, linewidth=1.1,
+                        marker="o" if len(values) == 1 else None)
+        if logarithmic:
+            ax.set_yscale("log")
+        note = f" (drawn at {LOSS_FLOOR:g} if lower)" if logarithmic else ""
+        style_axis(ax, f"{column}: {what}{note}" if what else column)
+    axes[-1, 0].set_xlabel("training step", fontsize=9.5, color=INK_SECONDARY)
+    handles = []
+    for gate, seed, color, linestyle in lines:
+        unfinished = "" if (results_root / task / gate / f"seed{seed}" / "metrics.json").exists() else ", unfinished"
+        handles.append(Line2D([], [], color=color, linestyle=linestyle, linewidth=1.6, label=f"{gate}, seed {seed}{unfinished}"))
+    top = 1 - (0.55 + 0.25 * legend_rows) / height
+    fig.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.07, top), ncol=3, frameon=False, fontsize=9.5,
+               labelcolor=INK)
+    fig.suptitle(f"{task}: training logs{training_note(results_root)}", x=0.07, ha="left", fontsize=13, color=INK)
+    fig.subplots_adjust(left=0.07, right=0.98, top=top - 0.25 / height, bottom=0.6 / height, hspace=0.42)
+    path = results_root / task / "training.png"
+    fig.savefig(path, dpi=130, facecolor="white")
+    plt.close(fig)
+    return path
+
+
 def loss_setting(settings: dict) -> str:
     """The loss a folder's runs were trained with: "hold 10", "stop 10", "ownstop 30",
-    "ownstop 30, loopcost 0.02", or the paper's loss. A run that ended with its best checked
+    "ownstop 30, loopcost 0.02", "ownstop 30, loopcost 0.02, wrongstop 1", or the paper's loss. A run that ended with its best checked
     model (--keep) says so here too ("ownstop 30, keep 1000"): it is a line of its own."""
-    loss_keys = ("hold", "stop", "ownstop", "loopcost", "keep")
+    loss_keys = ("hold", "stop", "ownstop", "loopcost", "wrongstop", "keep")
     return ", ".join(f"{key} {value}" for key, value in settings.items() if key in loss_keys) or PAPER_LOSS
 
 
@@ -508,9 +583,9 @@ def print_summary(rows: list, rules=STOPPING_RULES):
 def plot_all(results_root: Path) -> list:
     """Rebuild every figure under results_root. Returns the summary rows."""
     for task in TASKS:
-        path = plot_task(results_root, task)
-        if path:
-            print(f"wrote {path}")
+        for path in (plot_task(results_root, task), plot_training(results_root, task)):
+            if path:
+                print(f"wrote {path}")
     rows = plot_summary(results_root)
     if rows:
         print(f"wrote {results_root / 'summary.png'} and {results_root / 'summary.csv'}")
