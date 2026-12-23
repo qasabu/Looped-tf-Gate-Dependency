@@ -20,10 +20,10 @@ Variables are optional; defaults are in brackets. `SEEDS` is the number of seeds
 |---|---|
 | `make setup [TORCH=auto]` | create `.venv` with the CUDA 13.0 or the CPU build of torch |
 | `make list-gates` | print the gates found in `looped/gates/` |
-| `make run-gate [GATE= TASK=parity SEEDS=1 STEPS= HOLD= STOP= OWNSTOP= LOOPCOST= WINDOW=]` | run one gate. Without `GATE`, a menu asks for the gate, and for the task unless `TASK` is set |
-| `make run-all [TASKS=parity SEEDS=1 STEPS= HOLD= STOP= OWNSTOP= LOOPCOST= WINDOW=]` | every gate x every chosen task x every seed |
+| `make run-gate [GATE= TASK=parity SEEDS=1 STEPS= HOLD= STOP= OWNSTOP= LOOPCOST= WINDOW= KEEP=]` | run one gate. Without `GATE`, a menu asks for the gate, and for the task unless `TASK` is set |
+| `make run-all [TASKS=parity SEEDS=1 STEPS= HOLD= STOP= OWNSTOP= LOOPCOST= WINDOW= KEEP=]` | every gate x every chosen task x every seed |
 | `make reproduce [TASKS=parity SEEDS=1]` | gate `none` with exactly the paper's settings, then a table of accuracy at the paper's test length |
-| `make plots` | rebuild all figures from `results/`, and from each folder of runs with `STEPS`, `HOLD`, `STOP`, `OWNSTOP`, `LOOPCOST` or `WINDOW` |
+| `make plots` | rebuild all figures from `results/`, and from each folder of runs with `STEPS`, `HOLD`, `STOP`, `OWNSTOP`, `LOOPCOST`, `WINDOW` or `KEEP` |
 | `make smoke` | every gate on parity for 50 steps on CPU, plus the block test. Under a minute |
 
 **Without `TASK` or `TASKS`, every local command runs parity only;** `make cluster-run` refuses to start without `TASK` (see [Running on the cluster](#running-on-the-cluster)). The other tasks must be asked for by name, so that nobody spends GPU hours on them by accident: one gate on all six tasks takes about 17 hours on the cluster. Locally, `TASK` and `TASKS` take one task, a comma-separated list such as `TASKS=parity,copy`, or `all`.
@@ -39,6 +39,8 @@ Variables are optional; defaults are in brackets. `SEEDS` is the number of seeds
 `LOOPCOST` goes with `OWNSTOP` and gives the loops a price. With `OWNSTOP` alone nothing asks the model to be fast: it may use any number of the K loops. With `LOOPCOST=C` the loss is the answer loss plus C times the share of the K loops that the example used before its gate closed. An example that uses all K loops pays C, and one that stops after half of them pays C / 2. Being right stays the main goal as long as C is small against the loss of a wrong answer, which is about 0.35 for a guessed parity answer; 0.02 is a starting value. The loops used are computed from the gate values, because the loop where the gate closes is a whole number and has no gradient. With z_k the gate value in loop k, an example is still running in loop k with the weight z_1 z_2 ... z_k, and the loops used are the sum of these weights over the K loops. The idea of a cost per step of computation comes from the ponder cost of Adaptive Computation Time (Graves, [arXiv 1603.08983](https://arxiv.org/abs/1603.08983)). The task's loop count T(n) is still not used. `LOOPCOST` needs a gate that gives values during training, so not `none` or `fixed_point_at_test`; with `run-all` these two are left out. The gate `fixed_point` is a steep function of how far the state moves: far above its threshold the gate value is flat at 1, and the cost has no gradient there. With this gate the cost acts in the loops in which the movement is near the threshold. `train_log.csv` gets two more columns, the answer loss and the mean loops used, and its `loss` column is the sum. Example: `make run-gate GATE=fixed_point OWNSTOP=40 LOOPCOST=0.02 WINDOW=2`. These runs are written to `results/ownstop_<K>_loopcost_<C>/`, or to a combination such as `results/steps_<STEPS>_ownstop_<K>_loopcost_<C>_window_<W>/`, and `make reproduce` never uses `LOOPCOST`.
 
 `WINDOW` is our addition as well, and it changes the block, not the loss. In the paper's block a row reads all rows before it, so one loop can use the whole input. With `WINDOW=W` a row reads only itself and the W - 1 rows right before it (`WINDOW=2`: itself and one row before), so information moves at most W - 1 rows per loop and a longer input needs more loops. Rows before the start of the sequence are replaced by one learned vector, so that the first rows can tell that nothing comes before them. With `WINDOW=2` the last row can see all n bits of a parity input after exactly n loops. These runs are written to `results/window_<W>/`, or to a combination such as `results/steps_<STEPS>_hold_<H>_window_<W>/`, and `make reproduce` never uses `WINDOW`. The code is in `looped/block.py`.
+
+`KEEP` is our addition as well, and it changes neither the loss nor the block: it changes which model a run ends with. A training can get worse late and not recover, and then the model of the last step is not the best one the run had. With `KEEP=N` the model is saved and checked after every N steps and after the last step, and the run ends with the model of the best check (the latest one if several are equally good). The check is the exact-match accuracy at the training lengths, with 100 fixed inputs per length, read where the training reads the answer: at the model's own stop with `OWNSTOP`, at loop T(n) otherwise. It uses no input longer than the training has, so it is no hint about the test lengths. The checks do not change the training: a run draws the same batches with and without `KEEP`. The run folder gets `checks.csv` (the step and the accuracy of every check) and `checkpoints/step_<n>.pt` (every checked model, also the ones after a break), and `model.pt` and `metrics.json` belong to the kept model; `metrics.json` names its step as `kept_step`. One model is saved per check: for parity, `KEEP=1000` in a 30,000-step run is about 100 MB. These runs are written to `results/keep_<N>/`, or to a combination such as `results/steps_<STEPS>_ownstop_<K>_keep_<N>/`, and `make reproduce` never uses `KEEP`. The code is in `train` in `looped/train.py` and `check_accuracy` in `looped/evaluate.py`.
 
 `run-gate`, `run-all` and `reproduce` also take `SKIP_DONE=1`: runs that already finished (their folder has a `metrics.json`) are not repeated. Use it to continue a sweep that was interrupted. Without it, a run is always done again and overwrites its folder, which is what you want after changing a gate's code.
 
@@ -76,7 +78,7 @@ looped/
   cli.py               several runs: list gates, menu, run-all loop
 tests/
   test_block_matches_gpt2.py   checks block.py against Hugging Face GPT-2
-  test_*.py                    the hold loss, the stop loss, the attention window, the gate `fixed_point`, compare_all.png
+  test_*.py                    the hold loss, the stop loss, the attention window, the gate `fixed_point`, compare_all.png, KEEP
 cluster/
   job.sh               Slurm job script, submitted by `make cluster-run`
   parallel_test.py     measures whether several runs at once on one GPU are faster than one after another
@@ -94,9 +96,11 @@ results/<task>/<gate>/seed<k>/
   config.yaml      the settings of the run, including gate and seed
   train_log.csv    step, loss, current max digits, learning rate (every 100 steps); with STOP also the two parts of the loss, with OWNSTOP how many gates closed and at which loop, with LOOPCOST also the answer loss and the loops used
   metrics.json     accuracy per input length, per-loop curves, and where the gate closed
-  model.pt         the trained weights (the EMA weights if `ema: true`)
+  model.pt         the trained weights (the EMA weights if `ema: true`; with KEEP the weights of the best check)
+  checks.csv       only with KEEP: the step and the accuracy of every check
+  checkpoints/     only with KEEP: step_<n>.pt, the model at every check
 results/<task>/compare.png
-results/<task>/compare_all.png   only if the task also has runs with HOLD, STOP, OWNSTOP or WINDOW: all of them in one figure
+results/<task>/compare_all.png   only if the task also has runs with HOLD, STOP, OWNSTOP, WINDOW or KEEP: all of them in one figure
 results/summary.png
 results/summary.csv
 results/steps_<N>/            the same layout and figures, for runs shortened with STEPS=N
@@ -104,12 +108,13 @@ results/hold_<H>/             the same, for runs trained with HOLD=H
 results/stop_<S>/             the same, for runs trained with STOP=S
 results/ownstop_<K>/          the same, for runs trained with OWNSTOP=K
 results/window_<W>/           the same, for runs with the attention window WINDOW=W
-results/steps_<N>_hold_<H>/   the same, for runs with several of these (always in the order steps, hold, stop, ownstop, loopcost, window)
+results/keep_<N>/             the same, for runs that end with their best checked model (KEEP=N)
+results/steps_<N>_hold_<H>/   the same, for runs with several of these (always in the order steps, hold, stop, ownstop, loopcost, window, keep)
 ```
 
-A run with `STEPS`, `HOLD`, `STOP`, `OWNSTOP`, `LOOPCOST` or `WINDOW` never overwrites a run with the paper's training, and `compare.png` and the summary never mix runs that were trained differently. The title of `compare.png` names the setting, for example "(training: steps 30000, hold 10)". To keep a finished run safe from being overwritten at all, copy its folder to `baselines/`: git ignores that folder and no command writes to it.
+A run with `STEPS`, `HOLD`, `STOP`, `OWNSTOP`, `LOOPCOST`, `WINDOW` or `KEEP` never overwrites a run with the paper's training, and `compare.png` and the summary never mix runs that were trained differently. The title of `compare.png` names the setting, for example "(training: steps 30000, hold 10)". To keep a finished run safe from being overwritten at all, copy its folder to `baselines/`: git ignores that folder and no command writes to it.
 
-After every run, the task's `compare.png` and the summary are rebuilt from all runs found under `results/`. Lines are gates, and a gate has the same color in every figure. With several seeds the line is the mean and the band reaches from the lowest to the highest seed.
+After every run, the task's `compare.png` and the summary are rebuilt from all runs found under `results/`. Lines are gates, and a gate has the same color in every figure. Up to five seeds of a gate are one thin line each, so that seeds which disagree stay visible. With more seeds the line is the mean and the band reaches from the lowest to the highest seed.
 
 Accuracy is always exact match: an example counts only if every answer position is right. The evaluation runs twice the loops the task needs and reports five stopping rules:
 
@@ -134,11 +139,11 @@ Accuracy is always exact match: an example counts only if every answer position 
 7. At the paper's test length: accuracy after each loop.
 8. Same length: relative size of the state update after each loop (log axis). `converged` stopping reads an example at its first loop below the dash-dotted line (`converge_eps`); panel 8 shows the mean over the examples, the rule decides for each example.
 9. Same length: mean gate value in each loop. `gate_closed` stopping reads an example at its first loop below the dash-dotted line (0.5); again the panel shows the mean and the rule decides for each example.
-10. Training loss by step (log axis; a loss below 1e-7 is drawn at 1e-7).
+10. Training loss by step (log axis; a loss below 1e-7 is drawn at 1e-7). For a run with `KEEP`, a circle marks the step whose model the run ended with: panels 1 to 9 show that model.
 
 Panel 6 has its own loop axis, because a shorter input runs fewer loops. Panels 7 to 9 share one. The dotted line marks T(n). Panel 6 is empty if the runs did not evaluate the longest training length, as in `make smoke`. A run that was evaluated before a stopping rule was added has no line in that rule's panel; its cells in `summary.csv` are empty.
 
-`compare_all.png` has the same ten panels and puts the loss settings side by side. It has every run of the task with the same number of training steps: the runs with the paper's loss and the runs from the `hold_<H>`, `stop_<S>`, `ownstop_<K>` and `window_<W>` folders. For example, `results/steps_30000/parity/compare_all.png` has the runs from `results/steps_30000/`, `results/steps_30000_hold_10/` and `results/steps_30000_stop_10/`. A line is a model with one loss setting, such as "state_only, hold 10". The color is the model and the line style is the loss setting (solid = the paper's loss). A model is a gate; a gate with an attention window is a model of its own with its own color, such as "none, window 2". The figure is written only if at least two of these folders have a run, and it never mixes runs with different numbers of training steps. In panel 10 each line is the loss that the run was trained with. With `HOLD` or `STOP` this loss has more terms than the paper's loss, so compare its level only between runs with the same loss setting.
+`compare_all.png` has the same ten panels and puts the loss settings side by side. It has every run of the task with the same number of training steps: the runs with the paper's loss and the runs from the `hold_<H>`, `stop_<S>`, `ownstop_<K>` and `window_<W>` folders. For example, `results/steps_30000/parity/compare_all.png` has the runs from `results/steps_30000/`, `results/steps_30000_hold_10/` and `results/steps_30000_stop_10/`. A line is a model with one loss setting, such as "state_only, hold 10". A run with `KEEP` is a line of its own, and its setting ends with "keep N". The color is the model and the line style is the loss setting (solid = the paper's loss). A model is a gate; a gate with an attention window is a model of its own with its own color, such as "none, window 2". The figure is written only if at least two of these folders have a run, and it never mixes runs with different numbers of training steps. In panel 10 each line is the loss that the run was trained with. With `HOLD` or `STOP` this loss has more terms than the paper's loss, so compare its level only between runs with the same loss setting.
 
 A run without a `metrics.json` has not finished: it is still training, or it stopped before the end. Its training loss is a thin line in panel 10, and it is in no other panel and not in the summary. While no run of a task has finished, `compare.png` is the training loss alone.
 
@@ -198,7 +203,7 @@ Nothing has to be registered: `make list-gates` shows the new gate as soon as th
 
 ## wandb
 
-Every run logs to the wandb project `looped-tf-gates` under the name `<task>/<gate>/seed<k>`: loss, learning rate, current max digits and gradient norm every 100 steps, and at the end the accuracy under the five stopping rules and `compare.png`.
+Every run logs to the wandb project `looped-tf-gates` under the name `<task>/<gate>/seed<k>`: loss, learning rate, current max digits and gradient norm every 100 steps, and at the end the accuracy under the five stopping rules and `compare.png`. A run with `KEEP` also logs the accuracy of every check.
 
 - Log in once: `uv run --extra cpu wandb login` (or `--extra cu130`).
 - Another project or team: set `WANDB_PROJECT` or `WANDB_ENTITY`.
@@ -221,7 +226,7 @@ Every time:
 | target | what it does |
 |---|---|
 | `git push` | the cluster only sees pushed commits |
-| `make cluster-run TASK=<task> [GATE= SEEDS=1 STEPS= HOLD= STOP= OWNSTOP= LOOPCOST= WINDOW= SKIP_DONE= TIME=04:00:00]` | switch the cluster to your branch and its last pushed commit, then queue one job that trains one task: the gate in `GATE`, or without `GATE` every gate one after another. It refuses to start without `TASK`, while you have unpushed commits, while the `Makefile` or `cluster/` has uncommitted changes (the cluster's job script would not know your new options), or while one of your jobs still runs or waits on other code |
+| `make cluster-run TASK=<task> [GATE= SEEDS=1 STEPS= HOLD= STOP= OWNSTOP= LOOPCOST= WINDOW= KEEP= SKIP_DONE= TIME=04:00:00]` | switch the cluster to your branch and its last pushed commit, then queue one job that trains one task: the gate in `GATE`, or without `GATE` every gate one after another. It refuses to start without `TASK`, while you have unpushed commits, while the `Makefile` or `cluster/` has uncommitted changes (the cluster's job script would not know your new options), or while one of your jobs still runs or waits on other code |
 | `make cluster-status` | the queue (`squeue`) and the last lines of the newest job log |
 | `make cluster-fetch` | copy the cluster's `results/` into the local `results/` and rebuild the figures. While a job is running, this shows the training loss of the run in progress |
 
@@ -233,6 +238,7 @@ Examples:
 - `make cluster-run TASK=parity GATE=stop STEPS=30000 STOP=10`: a shortened run of the stop gate with the stop loss. It is written to `results/steps_30000_stop_10/`.
 - `make cluster-run TASK=parity GATE=none STEPS=30000 HOLD=10 WINDOW=2`: a shortened run without a gate, with the attention window and the hold loss. It is written to `results/steps_30000_hold_10_window_2/`.
 - `make cluster-run TASK=parity GATE=fixed_point STEPS=30000 HOLD=10 WINDOW=2`: the same with the gate `fixed_point`, which closes when the whole state has come to rest. It is written to the same folder, next to the run without a gate.
+- `make cluster-run TASK=parity GATE=fixed_point STEPS=30000 OWNSTOP=40 LOOPCOST=0.02 WINDOW=2 KEEP=1000`: the gate `fixed_point` trained without the loop count and with a loop cost. The model is saved and checked every 1,000 steps, and the run ends with the best checked model. It is written to `results/steps_30000_ownstop_40_loopcost_0.02_window_2_keep_1000/`.
 - `make cluster-run TASK=parity TIME=12:00:00 SKIP_DONE=1`: every gate on parity, about 9 hours with the five gates in the repo. With `SKIP_DONE=1`, gates that already have a finished run are not trained again.
 - `make cluster-run TASK=parity PARALLEL_TEST=1 TIME=00:15:00`: a measurement, not a training run. The job times the training loop with 1, 2 and 3 runs at once on the GPU (`cluster/parallel_test.py`) and writes a table to the job log: steps per second of all runs together, GPU load and GPU memory. It takes a few minutes and writes nothing to `results/`. `make cluster-status` shows the table when the job has finished.
 

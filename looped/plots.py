@@ -6,16 +6,19 @@ can recreate them at any time.
     results/summary.png              tasks x gates heatmap at the paper's test length
     results/summary.csv              the same for all five stopping rules, mean and std over seeds
 
-Lines are gates. A gate keeps its color in every figure. With several seeds, the line is
+Lines are gates. A gate keeps its color in every figure. Up to SEED_LINES seeds of a gate are
+one thin line each, so that seeds which disagree stay visible. With more seeds, the line is
 the mean and the shaded band reaches from the lowest to the highest seed.
 
 A run without a metrics.json has not finished. Only its training loss is drawn.
-Runs with --steps N, --hold H, --stop S, --ownstop K, --loopcost C or --window W are in their own folder
-(results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/, results/window_W/, or a
-combination such as results/steps_N_stop_S/), which has the same figures. Their titles name the setting.
+Runs with --steps N, --hold H, --stop S, --ownstop K, --loopcost C, --window W or --keep N are in their own
+folder (results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/, results/window_W/,
+results/keep_N/, or a combination such as results/steps_N_stop_S/), which has the same figures. Their
+titles name the setting.
 
 compare.png never mixes folders. compare_all.png does: it has all runs with the same number of
-training steps, whatever their loss setting (--hold, --stop, --ownstop, --loopcost) and attention window (--window).
+training steps, whatever their training setting (--hold, --stop, --ownstop, --loopcost, --keep) and
+attention window (--window).
 It is written only if at least two folders have such runs, into the folder that has only the
 number of steps in its name (results/ or results/steps_N/).
 """
@@ -57,7 +60,8 @@ EXTRA_COLORS = ["#008a17", "#6a4ce2", "#ec4647"]  # green, violet, red: for gate
 INK, INK_SECONDARY, GRID, AXIS, TRAIN_BAND = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#efefef"
 HEATMAP = LinearSegmentedColormap.from_list("blue", ["#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e"])
 LOSS_FLOOR = 1e-7  # the loss axis is logarithmic and cannot show zero: lower values are drawn here
-VARIANT_PREFIXES = ("steps_", "hold_", "stop_", "ownstop_", "window_")  # folders of runs that differ from the configs
+VARIANT_PREFIXES = ("steps_", "hold_", "stop_", "ownstop_", "window_", "keep_")  # folders of runs that differ from the configs
+SEED_LINES = 5  # a gate with up to this many seeds is drawn as one line per seed, with more as mean and band
 # compare_all.png: the line style is the loss setting. Solid = the paper's loss, then in this order.
 PAPER_LOSS = "paper's loss"
 LOSS_LINESTYLES = ["--", "-.", ":", (0, (5, 1, 1, 1, 1, 1))]
@@ -140,13 +144,32 @@ def accuracy_at_test_length(run: dict, rule: str) -> float:
 # ---------------------------------------------------------------- drawing helpers
 
 def draw_seeds(ax, x, curves, color, linestyle):
-    """One line per gate: the mean over seeds, with a min-max band if there are several seeds."""
+    """The seeds of one gate. One seed is one line. Up to SEED_LINES seeds are one thin line each:
+    two seeds that disagree have a mean that neither of them has. More seeds are their mean, with
+    a band from the lowest to the highest seed."""
     n = min(len(curve) for curve in curves)  # seeds may differ in length if they ran with other settings
     y = np.array([curve[:n] for curve in curves], dtype=float)
     x = np.asarray(x[:n], dtype=float)
-    ax.plot(x, y.mean(axis=0), color=color, linestyle=linestyle, linewidth=2, marker="o" if n == 1 else None)
+    marker = "o" if n == 1 else None
+    if 1 < len(curves) <= SEED_LINES:
+        for seed_curve in y:
+            ax.plot(x, seed_curve, color=color, linestyle=linestyle, linewidth=1.3, marker=marker)
+        return
+    ax.plot(x, y.mean(axis=0), color=color, linestyle=linestyle, linewidth=2, marker=marker)
     if len(curves) > 1:
         ax.fill_between(x, y.min(axis=0), y.max(axis=0), color=color, alpha=0.18, linewidth=0)
+
+
+def seeds_note(runs: dict) -> str:
+    """For the legend title: how the figure draws several seeds of a line (see draw_seeds).
+    Empty if every line has one seed."""
+    counts = [len(seeds) for seeds in runs.values()]
+    few, many = any(1 < count <= SEED_LINES for count in counts), any(count > SEED_LINES for count in counts)
+    if few and many:
+        return f" (up to {SEED_LINES} seeds: one line per seed; more: mean, band = min to max)"
+    if few:
+        return " (one line per seed)"
+    return " (line = mean over seeds, band = min to max)" if many else ""
 
 
 def style_axis(ax, title, xlabel=None, ylabel=None):
@@ -163,12 +186,18 @@ def style_axis(ax, title, xlabel=None, ylabel=None):
 
 
 def draw_loss(ax, runs, unfinished, styles, title):
-    """The training-loss panel. The finished seeds of a line are one line, as in every panel.
-    A run that has not finished is a thin line of its own."""
+    """The training-loss panel. The finished seeds of a line are drawn as in every panel.
+    A run that has not finished is a thin line of its own. A circle marks the step whose model
+    a run with --keep ended with: the other panels show that model, not the last one."""
     for name, (color, linestyle) in styles.items():
         if name in runs:
             losses = [np.maximum(run["train_loss"], LOSS_FLOOR) for run in runs[name]]
             draw_seeds(ax, runs[name][0]["train_steps"], losses, color, linestyle)
+            for run, loss in zip(runs[name], losses):
+                if run.get("kept_step") is not None:
+                    ax.plot(run["kept_step"], np.interp(run["kept_step"], run["train_steps"], loss), marker="o",
+                            markersize=7, markerfacecolor="white", markeredgecolor=color, markeredgewidth=1.6,
+                            linestyle="none", zorder=3)
         for steps, loss in unfinished.get(name, []):
             ax.plot(steps, np.maximum(loss, LOSS_FLOOR), color=color, linestyle=linestyle, linewidth=1,
                     marker="o" if len(steps) == 1 else None)
@@ -219,8 +248,9 @@ def plot_task(results_root: Path, task: str):
 
 def loss_setting(settings: dict) -> str:
     """The loss a folder's runs were trained with: "hold 10", "stop 10", "ownstop 30",
-    "ownstop 30, loopcost 0.02", or the paper's loss."""
-    loss_keys = ("hold", "stop", "ownstop", "loopcost")
+    "ownstop 30, loopcost 0.02", or the paper's loss. A run that ended with its best checked
+    model (--keep) says so here too ("ownstop 30, keep 1000"): it is a line of its own."""
+    loss_keys = ("hold", "stop", "ownstop", "loopcost", "keep")
     return ", ".join(f"{key} {value}" for key, value in settings.items() if key in loss_keys) or PAPER_LOSS
 
 
@@ -376,10 +406,14 @@ def draw_compare(path: Path, task: str, note: str, runs: dict, unfinished: dict,
     ]
     if unfinished:
         handles.append(Line2D([], [], color=INK_SECONDARY, linewidth=1, label="thin line in panel 10: an unfinished run"))
+    if any(run.get("kept_step") is not None for seeds in runs.values() for run in seeds):
+        handles.append(Line2D([], [], color=INK_SECONDARY, marker="o", markersize=7, markerfacecolor="white",
+                              markeredgewidth=1.6, linestyle="none",
+                              label="circle in panel 10: the step whose model a run with\nKEEP ended with "
+                                    "(panels 1 to 9 show that model)"))
     lines = "Model, loss setting" if mixed_losses else "Gates"
     ax_legend.legend(handles=handles, loc="upper left", frameon=False, fontsize=10, labelcolor=INK,
-                     title=f"{lines} (line = mean over seeds, band = min to max)", title_fontsize=10,
-                     alignment="left")
+                     title=f"{lines}{seeds_note(runs)}", title_fontsize=10, alignment="left")
 
     compared = "models and loss settings" if mixed_losses else "gates"
     fig.suptitle(f"{task}: {compared} compared{note}", x=0.05, ha="left", fontsize=14, color=INK)

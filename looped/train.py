@@ -2,8 +2,10 @@
 
 This follows the original train.py of Fan et al. step by step, with optional additions that
 are off by default: hold_loops (see loss_at_own_loop), stop_loops (see stop_loss),
-own_stop_loops (see loss_at_own_stop), which trains without the task's loop count, and
-loop_cost (see loops_used), which makes every loop before the model's own stop cost a little.
+own_stop_loops (see loss_at_own_stop), which trains without the task's loop count,
+loop_cost (see loops_used), which makes every loop before the model's own stop cost a little,
+and keep_every (see train), which saves and checks the model during the training and ends
+with the best checked model.
 The training code never looks inside a gate: gates are part of the model. The stop loss, the
 loss at the own stop and the loop cost only read the gate values the model returns.
 """
@@ -109,22 +111,47 @@ def loops_used(gate, batch):
     return gate_of_example.cumprod(dim=0).sum(dim=0)
 
 
-def train(model, task, cfg: dict, run_dir, device):
+def exchange(parameters, others):
+    """Swap the values of two lists of tensors, in place."""
+    with torch.no_grad():
+        for p, other in zip(parameters, others):
+            held = p.detach().clone()
+            p.copy_(other)
+            other.copy_(held)
+
+
+def train(model, task, cfg: dict, run_dir, device, check=None):
     """Train `model` in place on `task` (a module from looped.tasks). cfg is the config's `train`
     block. Writes train_log.csv to run_dir. With cfg["ema"], the model holds the EMA weights
-    when this returns."""
+    when this returns.
+
+    With cfg["keep_every"] = N, a training can no longer end in a state that is worse than one
+    it had before. After every N steps and after the last step, the model is saved to
+    run_dir/checkpoints/step_<steps done>.pt and checked: `check` is a function that takes the
+    model and returns its accuracy at the training lengths (run.py passes check_accuracy of
+    evaluate.py). checks.csv lists the results. When this returns, the model holds the weights
+    of the best check, the latest one if several are equally good, and not those of the last
+    step. Returns None, or with keep_every: kept_step, check_accuracy (of the kept model) and
+    last_check_accuracy (of the model after the last step)."""
     steps, interval, max_digits = cfg["steps"], cfg["curriculum_interval"], cfg["max_digits"]
     hold_loops = cfg.get("hold_loops", 0)  # 0 = the loss of Fan et al.
     stop_loops = cfg.get("stop_loops", 0)  # 0 = no stop loss
     own_stop_loops = cfg.get("own_stop_loops", 0)  # 0 = each example is read at the task's loop count
     loop_cost = cfg.get("loop_cost", 0.0)  # 0 = loops are free
+    keep_every = cfg.get("keep_every", 0)  # 0 = no checks: the model of the last step is the result
     if own_stop_loops and (hold_loops or stop_loops):
         raise ValueError("own_stop_loops reads each example where its own gate closes. hold_loops and "
                          "stop_loops use the task's loop count and cannot be combined with it.")
     if loop_cost and not own_stop_loops:
         raise ValueError("loop_cost is a cost on the loops before the model's own stop. It needs own_stop_loops.")
+    if keep_every and check is None:
+        raise ValueError("keep_every needs a check: a function that returns the model's accuracy.")
     extra_loops = max(hold_loops, stop_loops)
     decay_start = decay_start_step(interval, max_digits)
+    checks = []  # with keep_every: (steps done, accuracy) of every check
+    if keep_every:
+        (run_dir / "checkpoints").mkdir(exist_ok=True)
+        (run_dir / "checks.csv").write_text("step,accuracy\n")
 
     model.train()
     parameters = list(model.parameters())
@@ -192,7 +219,25 @@ def train(model, task, cfg: dict, run_dir, device):
                     wandb.log({"loss": loss.item(), "lr": lr, "max_digits": current_max,
                                "grad_norm": grad_norm.item(), **parts}, step=step)
 
+            done = step + 1
+            if keep_every and (done % keep_every == 0 or done == steps):
+                if ema is not None:  # save and check what this function would return now: the EMA weights
+                    exchange(parameters, ema)
+                torch.save(model.state_dict(), run_dir / "checkpoints" / f"step_{done}.pt")
+                checks.append((done, check(model)))
+                if ema is not None:
+                    exchange(parameters, ema)
+                with open(run_dir / "checks.csv", "a") as checks_file:
+                    checks_file.write(f"{done},{checks[-1][1]:.4f}\n")
+                print(f"check after step {done}: {100 * checks[-1][1]:.1f}% at the training lengths", flush=True)
+                if wandb.run is not None:
+                    wandb.log({"check_accuracy": checks[-1][1]}, step=step)
+
     if ema is not None:
         with torch.no_grad():
             for average, p in zip(ema, parameters):
                 p.copy_(average)
+    if keep_every:
+        kept_step, accuracy = max(checks, key=lambda c: (c[1], c[0]))  # the best check; the latest among equals
+        model.load_state_dict(torch.load(run_dir / "checkpoints" / f"step_{kept_step}.pt", map_location=device))
+        return {"kept_step": kept_step, "check_accuracy": accuracy, "last_check_accuracy": checks[-1][1]}

@@ -14,6 +14,7 @@
 #   OWNSTOP      loops per training step when each example is read where its own gate closes, or empty
 #   LOOPCOST     with OWNSTOP: what the loss adds for an example that uses all the loops, or empty for free loops
 #   WINDOW       rows that attention reaches (the row itself and the rows right before it), or empty for all
+#   KEEP         steps between two saved and checked models; the run ends with the best one. Empty: the last model
 #   SKIP_DONE    non-empty: do not repeat runs that already finished
 #   PARALLEL_TEST  non-empty: train nothing; measure the speed of several runs at once on the GPU
 #
@@ -69,6 +70,9 @@ if [ -n "${LOOPCOST:-}" ]; then
 fi
 if [ -n "${WINDOW:-}" ]; then
     options="$options --window $WINDOW"
+fi
+if [ -n "${KEEP:-}" ]; then
+    options="$options --keep $KEEP"
 fi
 if [ -n "${SKIP_DONE:-}" ]; then
     options="$options --skip-done"

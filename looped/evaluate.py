@@ -7,6 +7,7 @@ The evaluation never looks at the gate module; it only reads the model's LoopOut
 
 import math
 
+import numpy as np
 import torch
 
 from looped.tasks import make_test_batch
@@ -15,6 +16,8 @@ GATE_CLOSED = 0.5  # the gate_closed stopping rule reads an example once its gat
 # gate_closed gets at least this many loops after T(n). The other rules see loop_factor * T(n) loops,
 # which on short inputs is too few for a gate to close: 2 loops for an input of length 1.
 GATE_CLOSED_EXTRA_LOOPS = 20
+CHECK_SAMPLES = 100  # check_accuracy: inputs per length
+CHECK_SEED = 1       # check_accuracy: the seed of its inputs, so that every check sees the same ones
 
 
 def gate_closed_loops(oracle_loops: int, pace: float = 1.0) -> int:
@@ -31,6 +34,17 @@ def own_stop_pace(own_stop_loops: int, longest_train_loops: int) -> float:
     longest_train_loops. So it may have learned to use own_stop_loops / longest_train_loops
     loops where the task counts one, and the evaluation gives it that many. Never below 1."""
     return max(1.0, own_stop_loops / longest_train_loops)
+
+
+def pace_of_run(task_name: str, cfg: dict, max_train_digits: int) -> float:
+    """The pace (see gate_closed_loops) for a run with the eval block cfg: 1, or own_stop_pace
+    for a run that was trained without the task's loop count. For such a run, run.py sets
+    cfg["own_stop_loops"] and the longest length the training reached."""
+    if not cfg.get("own_stop_loops"):
+        return 1.0
+    longest_train_digits = cfg.get("own_stop_train_digits", max_train_digits)
+    longest_train_loops = int(make_test_batch(task_name, 1, longest_train_digits).n_loops[0])
+    return own_stop_pace(cfg["own_stop_loops"], longest_train_loops)
 
 
 @torch.no_grad()
@@ -137,11 +151,7 @@ def evaluate(model, task_name: str, cfg: dict, max_train_digits: int, device) ->
     # Where gate_closed stops: the share of examples whose gate closed (right or wrong), and their mean loop (1 = first loop).
     gate_closed = {"share": [], "mean_loop": []}
     oracle_loops, curves = [], {}
-    pace = 1.0
-    if cfg.get("own_stop_loops"):  # set by run.py for a run that was trained without the task's loop count
-        longest_train_digits = cfg.get("own_stop_train_digits", max_train_digits)  # the longest length the training reached
-        longest_train_loops = int(make_test_batch(task_name, 1, longest_train_digits).n_loops[0])
-        pace = own_stop_pace(cfg["own_stop_loops"], longest_train_loops)
+    pace = pace_of_run(task_name, cfg, max_train_digits)
     for n_digits in lengths:
         result = run_length(model, task_name, n_digits, cfg, device, pace)
         for rule, value in stopping_rule_accuracies(result, cfg["converge_eps"]).items():
@@ -167,3 +177,22 @@ def evaluate(model, task_name: str, cfg: dict, max_train_digits: int, device) ->
         "gate_closed": gate_closed,  # one value per length; mean_loop is null where no gate closed
         "curves": curves,       # per curve length: one value per loop (loop k is index k - 1)
     }
+
+
+def check_accuracy(model, task_name: str, cfg: dict, train_digits: int, rule: str, device) -> float:
+    """Exact-match accuracy under one stopping rule at the training lengths: the mean over the
+    lengths 1 to train_digits, with CHECK_SAMPLES inputs each. This is the check of a run with
+    KEEP (see train.py): it says whether the model solves what it is trained on, and it uses no
+    input longer than the training has. cfg is the config's `eval` block.
+    The inputs are the same in every call. NumPy's random state and the model's mode are put
+    back afterwards, so a training draws the same batches with and without checks."""
+    was_training, random_state = model.training, np.random.get_state()
+    np.random.seed(CHECK_SEED)
+    model.eval()
+    pace = pace_of_run(task_name, cfg, train_digits)
+    cfg = {**cfg, "n_samples": CHECK_SAMPLES}
+    accuracies = [stopping_rule_accuracies(run_length(model, task_name, n_digits, cfg, device, pace),
+                                           cfg["converge_eps"])[rule] for n_digits in range(1, train_digits + 1)]
+    model.train(was_training)
+    np.random.set_state(random_state)
+    return sum(accuracies) / len(accuracies)

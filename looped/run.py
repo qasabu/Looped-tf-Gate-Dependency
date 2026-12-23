@@ -1,13 +1,15 @@
 """One run: train -> evaluate -> save -> refresh figures.
 
-    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--hold H] [--stop S] [--ownstop K] [--loopcost C] [--window W] [--smoke]
+    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--hold H] [--stop S] [--ownstop K] [--loopcost C] [--window W] [--keep N] [--smoke]
 
 The run folder results/<task>/<gate>/seed<k>/ gets config.yaml, train_log.csv, metrics.json
 and model.pt. Running the same task, gate and seed again overwrites the folder. A run with
---steps N, --hold H, --stop S, --ownstop K, --loopcost C or --window W goes to its own folder
-instead: results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/,
-results/window_W/ or a combination such as results/steps_N_stop_S/ or
-results/ownstop_K_loopcost_C/, each with the same layout.
+--steps N, --hold H, --stop S, --ownstop K, --loopcost C, --window W or --keep N goes to its
+own folder instead: results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/,
+results/window_W/, results/keep_N/ or a combination such as results/steps_N_stop_S/ or
+results/ownstop_K_loopcost_C/, each with the same layout. With --keep the run folder also
+gets checks.csv and checkpoints/, and model.pt and metrics.json are those of the best checked
+model (see train.py).
 """
 
 import argparse
@@ -21,7 +23,7 @@ import wandb
 import yaml
 
 from looped import plots
-from looped.evaluate import evaluate
+from looped.evaluate import check_accuracy, evaluate
 from looped.gates import available_gates, build_gate
 from looped.model import LoopedTransformer
 from looped.tasks import TASKS
@@ -31,9 +33,14 @@ CONFIG_DIR = Path(__file__).parent.parent / "configs"
 WANDB_PROJECT = "looped-tf-gates"  # override with the environment variable WANDB_PROJECT
 
 
+def longest_training_length(train_cfg: dict) -> int:
+    """The longest input length the curriculum reaches: max_digits, or less in a short run."""
+    return max_digits_at(train_cfg["steps"] - 1, train_cfg["curriculum_interval"], train_cfg["max_digits"])
+
+
 def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: int | None = None,
                 stop: int | None = None, window: int | None = None, ownstop: int | None = None,
-                loopcost: float | None = None) -> dict:
+                loopcost: float | None = None, keep: int | None = None) -> dict:
     """Read configs/<task>.yaml and apply the command-line overrides."""
     config = yaml.safe_load((CONFIG_DIR / f"{task}.yaml").read_text())
     if steps is not None:
@@ -50,29 +57,29 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: 
     # With ownstop only: every loop before the model's own stop costs a little. `loopcost` is what
     # the loss adds for an example that uses all `ownstop` loops (see train.py).
     config["train"]["loop_cost"] = loopcost or 0.0
+    # Not in the paper either: save and check the model every `keep` steps, and end with the best
+    # checked model in place of the last one (see train.py).
+    config["train"]["keep_every"] = keep or 0
     if window:  # not in the paper either: attention reaches only the nearest rows (see block.py)
         config["model"]["window"] = window
     if smoke:  # a quick end-to-end test of the code, not a result
         config["train"]["steps"] = 50
         config["eval"].update(lengths=[1, 6], paper_test_length=6, n_samples=32)
     if ownstop:  # such a model may need more loops than T(n): the evaluation gives gate_closed more (see evaluate.py)
-        train_cfg = config["train"]
-        last_step = train_cfg["steps"] - 1  # a short run ends before the curriculum has reached max_digits
-        config["eval"].update(own_stop_loops=ownstop, own_stop_train_digits=max_digits_at(
-            last_step, train_cfg["curriculum_interval"], train_cfg["max_digits"]))
+        config["eval"].update(own_stop_loops=ownstop, own_stop_train_digits=longest_training_length(config["train"]))
     return config
 
 
 def results_root(smoke: bool = False, steps: int | None = None, hold: int | None = None,
                  stop: int | None = None, window: int | None = None, ownstop: int | None = None,
-                 loopcost: float | None = None) -> Path:
+                 loopcost: float | None = None, keep: int | None = None) -> Path:
     """The folder that holds the runs and their figures. Runs with --steps, --hold, --stop,
-    --ownstop, --loopcost or --window have their own folder, so they never overwrite a run with
-    the paper's training and never share compare.png with one."""
+    --ownstop, --loopcost, --window or --keep have their own folder, so they never overwrite a
+    run with the paper's training and never share compare.png with one."""
     if smoke:
         return Path("results_smoke")
     settings = {"steps": steps, "hold": hold, "stop": stop, "ownstop": ownstop,
-                "loopcost": loopcost and f"{loopcost:g}", "window": window}  # 0.020 and 0.02 are one folder
+                "loopcost": loopcost and f"{loopcost:g}", "window": window, "keep": keep}  # 0.020 and 0.02 are one folder
     variant = "_".join(f"{name}_{value}" for name, value in settings.items() if value)
     return Path("results") / variant if variant else Path("results")
 
@@ -85,7 +92,7 @@ def gate_acts_in_training(gate: str) -> bool:
 
 def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool = False,
         hold: int | None = None, stop: int | None = None, window: int | None = None,
-        ownstop: int | None = None, loopcost: float | None = None) -> dict:
+        ownstop: int | None = None, loopcost: float | None = None, keep: int | None = None) -> dict:
     """Train and evaluate one model. Returns the content of metrics.json."""
     if stop and gate == "none":
         raise SystemExit("--stop trains a gate to close, and the gate 'none' has nothing to train. Choose another gate.")
@@ -97,10 +104,10 @@ def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool =
     if loopcost and not gate_acts_in_training(gate):
         raise SystemExit(f"--loopcost trains the model through its gate values, and the gate '{gate}' gives "
                          "none during training. Choose another gate.")
-    config = load_config(task, steps, smoke, hold, stop, window, ownstop, loopcost)
+    config = load_config(task, steps, smoke, hold, stop, window, ownstop, loopcost, keep)
     config["gate"], config["seed"] = gate, seed
 
-    root = results_root(smoke, steps, hold, stop, window, ownstop, loopcost)
+    root = results_root(smoke, steps, hold, stop, window, ownstop, loopcost, keep)
     run_dir = root / task / gate / f"seed{seed}"
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True)
@@ -116,10 +123,19 @@ def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool =
     wandb.init(project=os.environ.get("WANDB_PROJECT", WANDB_PROJECT), name=f"{task}/{gate}/seed{seed}",
                group=task, config=config, mode="disabled" if smoke else None)
 
-    train(model, task_module, config["train"], run_dir, device)
+    def check(checked_model):
+        """With --keep, train() asks this during the training: the accuracy at the training
+        lengths, read where the training reads the answer."""
+        return check_accuracy(checked_model, task, config["eval"], longest_training_length(config["train"]),
+                              "gate_closed" if ownstop else "oracle", device)
+
+    kept = train(model, task_module, config["train"], run_dir, device, check if keep else None)
+    if kept:
+        print(f"kept the model after step {kept['kept_step']} ({100 * kept['check_accuracy']:.1f}% at the training "
+              f"lengths); after the last step it was {100 * kept['last_check_accuracy']:.1f}%")
 
     metrics = evaluate(model, task, config["eval"], config["train"]["max_digits"], device)
-    metrics.update(task=task, gate=gate, seed=seed)
+    metrics.update(task=task, gate=gate, seed=seed, **(kept or {}))
     (run_dir / "metrics.json").write_text(json.dumps(metrics))
     torch.save(model.state_dict(), run_dir / "model.pt")
 
@@ -152,7 +168,10 @@ if __name__ == "__main__":
                         help="with --ownstop: what the loss adds for an example that uses all the loops")
     parser.add_argument("--window", type=int, default=None,
                         help="attention reaches only the row itself and the rows right before it, this many rows in all")
+    parser.add_argument("--keep", type=int, default=None,
+                        help="save and check the model after every this many steps, and end with the best "
+                             "checked model in place of the last one")
     parser.add_argument("--smoke", action="store_true", help="50 steps on CPU, small evaluation, output in results_smoke/")
     args = parser.parse_args()
     run(args.task, args.gate, args.seed, args.steps, args.smoke, args.hold, args.stop, args.window, args.ownstop,
-        args.loopcost)
+        args.loopcost, args.keep)
