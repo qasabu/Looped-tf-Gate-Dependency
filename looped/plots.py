@@ -13,14 +13,14 @@ the mean and the shaded band reaches from the lowest to the highest seed.
 
 A run without a metrics.json has not finished. Only its training loss is drawn, and its log in
 training.png.
-Runs with --steps N, --hold H, --stop S, --ownstop K, --loopcost C, --wrongstop C, --window W or --keep N
-are in their own folder (results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/, results/window_W/,
-results/keep_N/, or a combination such as results/steps_N_stop_S/), which has the same figures. Their
-titles name the setting.
+Runs with --steps N, --hold H, --stop S, --ownstop K, --loopcost C, --wrongstop C, --window W, --attention nearest
+or --keep N are in their own folder (results/steps_N/, results/hold_H/, results/stop_S/, results/ownstop_K/,
+results/window_W/, results/attention_nearest/, results/keep_N/, or a combination such as results/steps_N_stop_S/),
+which has the same figures. Their titles name the setting.
 
 compare.png never mixes folders. compare_all.png does: it has all runs with the same number of
 training steps, whatever their training setting (--hold, --stop, --ownstop, --loopcost, --wrongstop,
---keep) and attention window (--window).
+--keep) and their block's attention (--window, --attention).
 It is written only if at least two folders have such runs, into the folder that has only the
 number of steps in its name (results/ or results/steps_N/).
 """
@@ -62,7 +62,7 @@ EXTRA_COLORS = ["#008a17", "#6a4ce2", "#ec4647"]  # green, violet, red: for gate
 INK, INK_SECONDARY, GRID, AXIS, TRAIN_BAND = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#efefef"
 HEATMAP = LinearSegmentedColormap.from_list("blue", ["#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e"])
 LOSS_FLOOR = 1e-7  # the loss axis is logarithmic and cannot show zero: lower values are drawn here
-VARIANT_PREFIXES = ("steps_", "hold_", "stop_", "ownstop_", "window_", "keep_")  # folders of runs that differ from the configs
+VARIANT_PREFIXES = ("steps_", "hold_", "stop_", "ownstop_", "window_", "attention_", "keep_")  # folders of runs that differ from the configs
 SEED_LINES = 5  # a gate with up to this many seeds is drawn as one line per seed, with more as mean and band
 # compare_all.png: the line style is the loss setting. Solid = the paper's loss, then in this order.
 # training.png: the columns of train_log.csv in the order of their panels, each with what it is
@@ -140,23 +140,25 @@ def result_folders(results_root: Path) -> list:
 
 
 def model_name(gate: str, settings: dict) -> str:
-    """The gate, or the gate with its attention window ("none, window 2"). A window changes
-    the block, so compare_all.png draws such a run as a model of its own."""
-    return f"{gate}, window {settings['window']}" if "window" in settings else gate
+    """The gate, or the gate with what differs in its block: "none, window 2" for an attention
+    window, "none, attention nearest" for nearest-match attention. Both change the block, so
+    compare_all.png draws such a run as a model of its own."""
+    return ", ".join([gate] + [f"{key} {settings[key]}" for key in ("window", "attention") if key in settings])
 
 
 def gate_styles(results_root: Path) -> dict:
     """{gate: (color, linestyle)} in plotting order, for every gate that has a run in any
     result folder: a gate has the same color in every figure. The gates in GATE_COLORS have
     fixed colors; other gates take the extra colors by sorted name. After them come the gates with
-    an attention window, under their model_name, for compare_all.png."""
-    gates, with_window = set(), set()
+    another block (an attention window or nearest-match attention), under their model_name, for
+    compare_all.png."""
+    gates, other_block = set(), set()
     for folder in result_folders(results_root):
         for path in folder.glob("*/*/seed*/train_log.csv"):
             gates.add(path.parent.parent.name)
-            with_window.add(model_name(path.parent.parent.name, settings_of(folder)))
+            other_block.add(model_name(path.parent.parent.name, settings_of(folder)))
     styles = {gate: (color, "-") for gate, color in GATE_COLORS.items() if gate in gates}
-    for i, name in enumerate(sorted(gates - set(GATE_COLORS)) + sorted(with_window - gates)):
+    for i, name in enumerate(sorted(gates - set(GATE_COLORS)) + sorted(other_block - gates)):
         # After the extra colors are used up, they repeat with a dashed line.
         styles[name] = (EXTRA_COLORS[i % len(EXTRA_COLORS)], "-" if i < len(EXTRA_COLORS) else "--")
     return styles
@@ -332,10 +334,11 @@ def loss_setting(settings: dict) -> str:
 def plot_task_all(results_root: Path, task: str):
     """Write compare_all.png: the panels of compare.png with the task's runs from every folder
     that has the same number of training steps as results_root, whatever the loss setting and
-    the attention window. A line is a model with one loss setting: the color is the model (a
-    gate, or a gate with a window), the line style the loss setting. The figure goes to the
-    folder that has only the steps in its name (results/ or results/steps_N/). Returns its
-    path, or None if fewer than two folders have a run: compare.png shows all then."""
+    the block's attention. A line is a model with one loss setting: the color is the model (a
+    gate, or a gate with a window or with nearest-match attention), the line style the loss
+    setting. The figure goes to the folder that has only the steps in its name (results/ or
+    results/steps_N/). Returns its path, or None if fewer than two folders have a run:
+    compare.png shows all then."""
     steps = settings_of(results_root).get("steps")
     folders = result_folders(results_root)
     members = [folder for folder in folders if settings_of(folder).get("steps") == steps

@@ -1,12 +1,12 @@
 """One run: train -> evaluate -> save -> refresh figures.
 
-    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--hold H] [--stop S] [--ownstop K] [--loopcost C] [--wrongstop C] [--window W] [--keep N] [--smoke]
+    uv run --extra cu130 python -m looped.run --task parity --gate state_only --seed 0 [--steps N] [--hold H] [--stop S] [--ownstop K] [--loopcost C] [--wrongstop C] [--window W] [--attention nearest] [--keep N] [--smoke]
 
 The run folder results/<task>/<gate>/seed<k>/ gets config.yaml, train_log.csv, metrics.json
 and model.pt. Running the same task, gate and seed again overwrites the folder. A run with
---steps N, --hold H, --stop S, --ownstop K, --loopcost C, --wrongstop C, --window W or --keep N
-goes to its own folder instead: results/steps_N/, results/hold_H/, results/stop_S/,
-results/ownstop_K/, results/window_W/, results/keep_N/ or a combination such as
+--steps N, --hold H, --stop S, --ownstop K, --loopcost C, --wrongstop C, --window W, --attention nearest
+or --keep N goes to its own folder instead: results/steps_N/, results/hold_H/, results/stop_S/,
+results/ownstop_K/, results/window_W/, results/attention_nearest/, results/keep_N/ or a combination such as
 results/steps_N_stop_S/ or results/ownstop_K_loopcost_C_wrongstop_C/, each with the same layout. With --keep the run folder also
 gets checks.csv and checkpoints/, and model.pt and metrics.json are those of the best checked
 model (see train.py).
@@ -31,6 +31,7 @@ from looped.train import max_digits_at, pick_device, set_seed, train
 
 CONFIG_DIR = Path(__file__).parent.parent / "configs"
 WANDB_PROJECT = "looped-tf-gates"  # override with the environment variable WANDB_PROJECT
+ATTENTIONS = ["nearest"]  # the values of --attention; without it the block has the paper's attention (see block.py)
 
 
 def longest_training_length(train_cfg: dict) -> int:
@@ -40,7 +41,8 @@ def longest_training_length(train_cfg: dict) -> int:
 
 def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: int | None = None,
                 stop: int | None = None, window: int | None = None, ownstop: int | None = None,
-                loopcost: float | None = None, keep: int | None = None, wrongstop: float | None = None) -> dict:
+                loopcost: float | None = None, keep: int | None = None, wrongstop: float | None = None,
+                attention: str | None = None) -> dict:
     """Read configs/<task>.yaml and apply the command-line overrides."""
     config = yaml.safe_load((CONFIG_DIR / f"{task}.yaml").read_text())
     if steps is not None:
@@ -65,6 +67,8 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: 
     config["train"]["keep_every"] = keep or 0
     if window:  # not in the paper either: attention reaches only the nearest rows (see block.py)
         config["model"]["window"] = window
+    if attention:  # not in the paper either: a row reads the nearest row before it that matches (see block.py)
+        config["model"]["attention"] = attention
     if smoke:  # a quick end-to-end test of the code, not a result
         config["train"]["steps"] = 50
         config["eval"].update(lengths=[1, 6], paper_test_length=6, n_samples=32)
@@ -75,15 +79,16 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: 
 
 def results_root(smoke: bool = False, steps: int | None = None, hold: int | None = None,
                  stop: int | None = None, window: int | None = None, ownstop: int | None = None,
-                 loopcost: float | None = None, keep: int | None = None, wrongstop: float | None = None) -> Path:
+                 loopcost: float | None = None, keep: int | None = None, wrongstop: float | None = None,
+                 attention: str | None = None) -> Path:
     """The folder that holds the runs and their figures. Runs with --steps, --hold, --stop,
-    --ownstop, --loopcost, --wrongstop, --window or --keep have their own folder, so they never
-    overwrite a run with the paper's training and never share compare.png with one."""
+    --ownstop, --loopcost, --wrongstop, --window, --attention or --keep have their own folder, so
+    they never overwrite a run with the paper's training and never share compare.png with one."""
     if smoke:
         return Path("results_smoke")
     settings = {"steps": steps, "hold": hold, "stop": stop, "ownstop": ownstop,
                 "loopcost": loopcost and f"{loopcost:g}", "wrongstop": wrongstop and f"{wrongstop:g}",  # 0.020 and 0.02 are one folder
-                "window": window, "keep": keep}
+                "window": window, "attention": attention, "keep": keep}
     variant = "_".join(f"{name}_{value}" for name, value in settings.items() if value)
     return Path("results") / variant if variant else Path("results")
 
@@ -97,8 +102,10 @@ def gate_acts_in_training(gate: str) -> bool:
 def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool = False,
         hold: int | None = None, stop: int | None = None, window: int | None = None,
         ownstop: int | None = None, loopcost: float | None = None, keep: int | None = None,
-        wrongstop: float | None = None) -> dict:
+        wrongstop: float | None = None, attention: str | None = None) -> dict:
     """Train and evaluate one model. Returns the content of metrics.json."""
+    if attention and window:
+        raise SystemExit("--window and --attention are two ways to choose the rows that a row reads. Use one of them.")
     if stop and gate == "none":
         raise SystemExit("--stop trains a gate to close, and the gate 'none' has nothing to train. Choose another gate.")
     if ownstop and (hold or stop):
@@ -113,10 +120,10 @@ def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool =
         if value and not gate_acts_in_training(gate):
             raise SystemExit(f"{option} trains the model through its gate values, and the gate '{gate}' gives "
                              "none during training. Choose another gate.")
-    config = load_config(task, steps, smoke, hold, stop, window, ownstop, loopcost, keep, wrongstop)
+    config = load_config(task, steps, smoke, hold, stop, window, ownstop, loopcost, keep, wrongstop, attention)
     config["gate"], config["seed"] = gate, seed
 
-    root = results_root(smoke, steps, hold, stop, window, ownstop, loopcost, keep, wrongstop)
+    root = results_root(smoke, steps, hold, stop, window, ownstop, loopcost, keep, wrongstop, attention)
     run_dir = root / task / gate / f"seed{seed}"
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True)
@@ -180,10 +187,12 @@ if __name__ == "__main__":
                         help="with --ownstop: the weight of the cost on a closed gate while the answer is wrong")
     parser.add_argument("--window", type=int, default=None,
                         help="attention reaches only the row itself and the rows right before it, this many rows in all")
+    parser.add_argument("--attention", choices=ATTENTIONS, default=None,
+                        help="nearest: a row reads the nearest row before it that matches, in place of all rows before it")
     parser.add_argument("--keep", type=int, default=None,
                         help="save and check the model after every this many steps, and end with the best "
                              "checked model in place of the last one")
     parser.add_argument("--smoke", action="store_true", help="50 steps on CPU, small evaluation, output in results_smoke/")
     args = parser.parse_args()
     run(args.task, args.gate, args.seed, args.steps, args.smoke, args.hold, args.stop, args.window, args.ownstop,
-        args.loopcost, args.keep, args.wrongstop)
+        args.loopcost, args.keep, args.wrongstop, args.attention)

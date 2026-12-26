@@ -15,6 +15,7 @@
 #   LOOPCOST     with OWNSTOP: what the loss adds for an example that uses all the loops, or empty for free loops
 #   WRONGSTOP    with OWNSTOP: the weight of the cost on a closed gate while the answer is wrong, or empty for none
 #   WINDOW       rows that attention reaches (the row itself and the rows right before it), or empty for all
+#   ATTENTION    nearest: a row reads the nearest row before it that matches. Empty: the paper's attention
 #   KEEP         steps between two saved and checked models; the run ends with the best one. Empty: the last model
 #   SKIP_DONE    non-empty: do not repeat runs that already finished
 #   PARALLEL_TEST  non-empty: train nothing; measure the speed of several runs at once on the GPU
@@ -74,6 +75,9 @@ if [ -n "${WRONGSTOP:-}" ]; then
 fi
 if [ -n "${WINDOW:-}" ]; then
     options="$options --window $WINDOW"
+fi
+if [ -n "${ATTENTION:-}" ]; then
+    options="$options --attention $ATTENTION"
 fi
 if [ -n "${KEEP:-}" ]; then
     options="$options --keep $KEEP"

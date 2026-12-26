@@ -24,7 +24,7 @@ class LoopOutput:
 
 class LoopedTransformer(nn.Module):
     def __init__(self, vocab_size: int, embedding: str, d_model: int, n_layer: int, n_head: int, gate: str,
-                 window: int | None = None):
+                 window: int | None = None, attention: str | None = None):
         super().__init__()
         assert embedding in ("onehot_linear", "table"), f"unknown embedding '{embedding}'"
         self.vocab_size = vocab_size
@@ -34,7 +34,7 @@ class LoopedTransformer(nn.Module):
             self.read_in = nn.Linear(vocab_size, d_model)
         else:
             self.read_in = nn.Embedding(vocab_size, d_model)
-        self.stack = TransformerStack(d_model, n_layer, n_head, window)  # window: see looped/block.py
+        self.stack = TransformerStack(d_model, n_layer, n_head, window, attention)  # both: see looped/block.py
         self.gate = build_gate(gate, d_model)
         self.read_out = nn.Linear(d_model, vocab_size)
 
