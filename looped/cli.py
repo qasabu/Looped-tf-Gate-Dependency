@@ -10,7 +10,8 @@ agent never needs the menu:
     python -m looped.cli env
 
 Without --tasks, every command runs parity only. Other tasks must be asked for by name, or
-all six with --tasks all, so that nobody spends GPU hours on them by accident.
+all six with --tasks all, so that nobody spends GPU hours on them by accident. "all" means the
+paper's six tasks: an extra task (looped/tasks/extras/) always has to be named.
 """
 
 import argparse
@@ -20,17 +21,18 @@ import torch
 from looped import plots
 from looped.gates import available_gates
 from looped.run import ATTENTIONS, gate_acts_in_training, results_root, run
-from looped.tasks import TASKS
+from looped.tasks import PAPER_TASKS, TASKS
 from looped.train import pick_device
 
 PAPER_REFERENCE = "near 100%"  # Fan et al. report near-perfect accuracy at their test lengths on all six tasks
 DEFAULT_TASK = "parity"         # what runs when no task is given
 
 
-def parse_names(value: str, available: list, what: str) -> list:
-    """'all' or a comma-separated list of names, checked against the available ones."""
+def parse_names(value: str, available: list, what: str, everything: list | None = None) -> list:
+    """'all' or a comma-separated list of names, checked against the available ones. 'all' means
+    `everything` if it is given: for tasks, the paper's six and not the extra tasks."""
     if value == "all":
-        return list(available)
+        return list(everything or available)
     names = [name.strip() for name in value.split(",") if name.strip()]
     for name in names:
         if name not in available:
@@ -103,7 +105,7 @@ def main():
         command.add_argument("--seeds", type=int, default=1, help="number of seeds: runs seeds 0 .. N-1")
         command.add_argument("--skip-done", action="store_true", help="do not repeat runs that already finished")
         command.add_argument("--tasks", default=None,
-                             help=f"a comma-separated list of tasks, or 'all' (default: {DEFAULT_TASK})")
+                             help=f"a comma-separated list of tasks, or 'all' for the paper's six (default: {DEFAULT_TASK})")
         if name != "reproduce":  # reproduce always uses exactly the paper's settings
             command.add_argument("--steps", type=int, default=None)
             command.add_argument("--hold", type=int, default=None,
@@ -134,7 +136,7 @@ def main():
         if name == "run-gate":
             command.add_argument("--gate", default=None, help="without it, a menu asks")
     args = parser.parse_args()
-    gates, tasks = available_gates(), list(TASKS)
+    gates, tasks, paper_tasks = available_gates(), list(TASKS), list(PAPER_TASKS)
 
     if args.command == "list-gates":
         print("\n".join(gates))
@@ -146,7 +148,7 @@ def main():
         interactive = args.gate is None  # then a menu asks for the gate, and for the task if it is not given
         chosen_gates = choose("gate", gates) if interactive else parse_names(args.gate, gates, "gate")
         if args.tasks is not None:
-            chosen_tasks = parse_names(args.tasks, tasks, "task")
+            chosen_tasks = parse_names(args.tasks, tasks, "task", paper_tasks)
         else:
             chosen_tasks = choose("task", tasks, default=DEFAULT_TASK) if interactive else [DEFAULT_TASK]
         plots.print_summary(run_many(chosen_tasks, chosen_gates, args.seeds, args.steps, args.smoke, args.skip_done,
@@ -154,13 +156,13 @@ def main():
                                      args.wrongstop, args.attention))
 
     elif args.command == "run-all":
-        chosen_tasks = parse_names(args.tasks or DEFAULT_TASK, tasks, "task")
+        chosen_tasks = parse_names(args.tasks or DEFAULT_TASK, tasks, "task", paper_tasks)
         plots.print_summary(run_many(chosen_tasks, gates, args.seeds, args.steps, args.smoke, args.skip_done,
                                      args.hold, args.stop, args.window, args.ownstop, args.loopcost, args.keep,
                                      args.wrongstop, args.attention))
 
     elif args.command == "reproduce":
-        chosen_tasks = parse_names(args.tasks or DEFAULT_TASK, tasks, "task")
+        chosen_tasks = parse_names(args.tasks or DEFAULT_TASK, tasks, "task", paper_tasks)
         rows = run_many(chosen_tasks, ["none"], args.seeds, steps=None, smoke=False, skip_done=args.skip_done)
         print("\nReproduction of Fan et al. (gate 'none'), exact-match accuracy at the paper's test length:")
         plots.print_summary([row for row in rows if row["gate"] == "none"], rules=["oracle", "batch_confidence"])

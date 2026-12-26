@@ -1,0 +1,23 @@
+# Cup game with junk rows (looped/tasks/extras/cups.py). Not a task of Fan et al.: the settings are those of parity.
+task: cups
+
+model:
+  d_model: 256
+  n_layer: 1
+  n_head: 64
+
+train:
+  steps: 100001             # as for parity
+  batch_size: 64
+  lr: 1.0e-4
+  max_digits: 20            # the curriculum grows from 1 digit to this
+  curriculum_interval: 500   # steps between two curriculum increases
+  ema: false
+
+eval:
+  lengths: [1, 60]          # evaluate every length in this range
+  paper_test_length: 40     # no paper has this task: the length of the dashed line and of the summary, as for parity
+  n_samples: 500
+  batch_size: 128
+  loop_factor: 2.0          # run this many times the loops the task assigns
+  converge_eps: 1.0e-3      # threshold of the "converged" stopping rule

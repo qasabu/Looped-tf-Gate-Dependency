@@ -16,7 +16,8 @@ PYTHON := uv run --extra $(EXTRA) python
 
 GATE ?=
 # Without TASK or TASKS every local command runs parity only. Name other tasks to run them
-# (TASKS=copy,addition), or TASKS=all for all six. cluster-run needs TASK, exactly one task.
+# (TASKS=copy,addition), or TASKS=all for the paper's six. An extra task (looped/tasks/extras/,
+# for example TASK=cups) is always run by its name. cluster-run needs TASK, exactly one task.
 TASK ?=
 TASKS ?=
 SEEDS ?= 1

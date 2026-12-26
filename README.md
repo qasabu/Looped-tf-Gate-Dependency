@@ -26,7 +26,7 @@ Variables are optional; defaults are in brackets. `SEEDS` is the number of seeds
 | `make plots` | rebuild all figures from `results/`, and from each folder of runs with `STEPS`, `HOLD`, `STOP`, `OWNSTOP`, `LOOPCOST`, `WRONGSTOP`, `WINDOW`, `ATTENTION` or `KEEP` |
 | `make smoke` | every gate on parity for 50 steps on CPU, plus the block test. Under a minute |
 
-**Without `TASK` or `TASKS`, every local command runs parity only;** `make cluster-run` refuses to start without `TASK` (see [Running on the cluster](#running-on-the-cluster)). The other tasks must be asked for by name, so that nobody spends GPU hours on them by accident: one gate on all six tasks takes about 17 hours on the cluster. Locally, `TASK` and `TASKS` take one task, a comma-separated list such as `TASKS=parity,copy`, or `all`.
+**Without `TASK` or `TASKS`, every local command runs parity only;** `make cluster-run` refuses to start without `TASK` (see [Running on the cluster](#running-on-the-cluster)). The other tasks must be asked for by name, so that nobody spends GPU hours on them by accident: one gate on all six tasks takes about 17 hours on the cluster. Locally, `TASK` and `TASKS` take one task, a comma-separated list such as `TASKS=parity,copy`, or `all`. `all` means the paper's six tasks; an [extra task](#extra-tasks) such as `cups` is always run by its name.
 
 `STEPS` overrides the number of training steps (100001 in the configs). These shortened runs are written to `results/steps_<STEPS>/`, apart from the full runs.
 
@@ -75,6 +75,9 @@ looped/
   tasks/
     __init__.py        Batch dataclass and TASKS = {"parity": parity, ...}
     parity.py  copy.py  addition.py  binary_sum.py  multiplication.py  unique_set.py
+    extras/            tasks that are not in the paper: EXTRA_TASKS = {"cups": cups, ...}
+      cups.py          the cup game: where is the ball after the swaps? With junk rows
+      cups_switch.py   the cup game with moves that are switched off
   train.py             training loop: curriculum, AdamW, cosine learning-rate decay, EMA
   evaluate.py          accuracy under five stopping rules and per-loop curves
   plots.py             all figures
@@ -82,7 +85,7 @@ looped/
   cli.py               several runs: list gates, menu, run-all loop
 tests/
   test_block_matches_gpt2.py   checks block.py against Hugging Face GPT-2
-  test_*.py                    the hold loss, the stop loss, the attention window, nearest-match attention, the gate `fixed_point`, the loop cost, the cost of a wrong stop, compare_all.png, KEEP, the training log
+  test_*.py                    the hold loss, the stop loss, the attention window, nearest-match attention, the gate `fixed_point`, the loop cost, the cost of a wrong stop, compare_all.png, KEEP, the training log, the cup game
 cluster/
   job.sh               Slurm job script, submitted by `make cluster-run`
   parallel_test.py     measures whether several runs at once on one GPU are faster than one after another
@@ -209,6 +212,30 @@ Nothing has to be registered: `make list-gates` shows the new gate as soon as th
 2. Register it in `TASKS` in `looped/tasks/__init__.py`.
 3. Add `configs/<name>.yaml`; copy an existing config and adjust it.
 
+A task that is not in the paper goes in `looped/tasks/extras/<name>.py` and is registered in `EXTRA_TASKS` in `looped/tasks/extras/__init__.py`; the rest is the same. `TASKS` then has it, and `all` on the command line still means the paper's six tasks.
+
+## Extra tasks
+
+The tasks in `looped/tasks/extras/` are not in the paper. They are run by name, for example `TASK=cups`.
+
+**`cups` is a cup game.** A ball lies under the left one of three cups. Every row of the input is one token: `A` swaps the left and the middle cup, `B` swaps the middle and the right cup, and `x` is a junk row that does nothing. The answer is one token at `=`: where the ball is at the end (left, middle or right).
+
+```
+A x B x x A =       answer: right
+```
+
+Half of the rows are junk, as half of the rows of a parity input are zeros. Unlike in parity, the order of the rows matters: `A B` ends right and `B A` ends in the middle, so the number of moves does not give the answer.
+
+**`cups_switch` is the cup game with a switch.** It has two more tokens: after `off` the moves do not count, and after `on` they count again. Before the first of the two, the moves count. A move that does not count is the same token as one that counts, so a row does not show by itself whether it counts: that depends on the nearest `off` or `on` before it.
+
+```
+A off B A on B =    answer: right (if all four moves counted: middle)
+```
+
+A fifth of the rows are `off` or `on`, a fifth are junk and the rest are moves. `off` and `on` are drawn alike, whatever the switch is at, so `off off` occurs. Measured on 5,000 inputs of 20 rows: 62% of the moves count, and for 52% of the inputs the answer is another one if the switch is ignored.
+
+Both tasks use parity's settings (`configs/cups.yaml`, `configs/cups_switch.yaml`): the length is the number of rows before `=`, 1 to 20 in training and 1 to 60 in the evaluation, and T(n) = n. A model that always gives the same answer is right for about a third of the inputs (38% at 20 rows of `cups_switch`). The two tasks have one vocabulary, so a model of one can read the inputs of the other. Example: `make run-gate TASK=cups GATE=fixed_point OWNSTOP=40 LOOPCOST=0.02 ATTENTION=nearest`.
+
 ## wandb
 
 Every run logs to the wandb project `looped-tf-gates` under the name `<task>/<gate>/seed<k>`: loss, learning rate, current max digits, the gradient norm and the largest gradient norm of the last 100 steps, every 100 steps, and at the end the accuracy under the five stopping rules and `compare.png`. A run with `KEEP` also logs the accuracy of every check.
@@ -251,7 +278,7 @@ Examples:
 - `make cluster-run TASK=parity TIME=12:00:00 SKIP_DONE=1`: every gate on parity, about 9 hours with the five gates in the repo. With `SKIP_DONE=1`, gates that already have a finished run are not trained again.
 - `make cluster-run TASK=parity PARALLEL_TEST=1 TIME=00:15:00`: a measurement, not a training run. The job times the training loop with 1, 2 and 3 runs at once on the GPU (`cluster/parallel_test.py`) and writes a table to the job log: steps per second of all runs together, GPU load and GPU memory. It takes a few minutes and writes nothing to `results/`. `make cluster-status` shows the table when the job has finished.
 
-**`TASK` is required and names exactly one task** (`parity`, `copy`, `addition`, `binary_sum`, `multiplication` or `unique_set`), so that nobody spends GPU hours on every task by accident. There is no `TASK=all` on the cluster: to train several tasks, queue one job per task.
+**`TASK` is required and names exactly one task** (`parity`, `copy`, `addition`, `binary_sum`, `multiplication` or `unique_set`, or an extra task: `cups` or `cups_switch`), so that nobody spends GPU hours on every task by accident. There is no `TASK=all` on the cluster: to train several tasks, queue one job per task.
 
 Set `TIME` from the table below, plus some margin.
 
