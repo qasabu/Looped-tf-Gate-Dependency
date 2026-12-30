@@ -1,7 +1,8 @@
 """Tasks. Each task module exposes VOCAB_SIZE, EMBEDDING and make_batch(batch_size, min_digits, max_digits).
 
 The generators are ported from Fan et al.'s generate_training_data.py without changing their
-behavior. They draw from NumPy's global random state, so np.random.seed makes them reproducible.
+behavior, except two_parity, which is new. All tasks draw from NumPy's global random state, so
+np.random.seed makes them reproducible.
 In every task the mask covers the answer and all padding after it: the model has to predict
 the padding too.
 """
@@ -22,7 +23,7 @@ class Batch:
         return Batch(self.x.to(device), self.y.to(device), self.mask.to(device), self.n_loops.to(device))
 
 
-from looped.tasks import addition, binary_sum, copy, multiplication, parity, unique_set  # noqa: E402
+from looped.tasks import addition, binary_sum, copy, multiplication, parity, two_parity, unique_set  # noqa: E402
 
 TASKS = {
     "parity": parity,
@@ -31,6 +32,7 @@ TASKS = {
     "binary_sum": binary_sum,
     "multiplication": multiplication,
     "unique_set": unique_set,
+    "two_parity": two_parity,
 }
 
 
