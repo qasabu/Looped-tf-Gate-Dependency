@@ -58,7 +58,7 @@ EXTRA_COLORS = ["#008a17", "#6a4ce2", "#ec4647"]  # green, violet, red: for gate
 INK, INK_SECONDARY, GRID, AXIS, TRAIN_BAND = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#efefef"
 HEATMAP = LinearSegmentedColormap.from_list("blue", ["#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e"])
 LOSS_FLOOR = 1e-7  # the loss axis is logarithmic and cannot show zero: lower values are drawn here
-VARIANT_PREFIXES = ("steps_", "hold_", "stop_", "window_")  # folders of runs that differ from the configs
+VARIANT_PREFIXES = ("steps_", "hold_", "stop_", "progress_", "window_")  # folders of runs that differ from the configs
 # compare_all.png: the line style is the loss setting. Solid = the paper's loss, then in this order.
 PAPER_LOSS = "paper's loss"
 LOSS_LINESTYLES = ["--", "-.", ":", (0, (5, 1, 1, 1, 1, 1))]
@@ -219,8 +219,9 @@ def plot_task(results_root: Path, task: str):
 
 
 def loss_setting(settings: dict) -> str:
-    """The loss a folder's runs were trained with: "hold 10", "stop 10", or the paper's loss."""
-    return ", ".join(f"{key} {value}" for key, value in settings.items() if key in ("hold", "stop")) or PAPER_LOSS
+    """The loss a folder's runs were trained with: "hold 10", "stop 10", "progress 10", or the paper's loss."""
+    return ", ".join(f"{key} {value}" for key, value in settings.items()
+                     if key in ("hold", "stop", "progress")) or PAPER_LOSS
 
 
 def plot_task_all(results_root: Path, task: str):

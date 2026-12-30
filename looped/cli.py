@@ -4,8 +4,8 @@ The Makefile calls this file. Every menu choice can also be given as an option, 
 agent never needs the menu:
 
     python -m looped.cli list-gates
-    python -m looped.cli run-gate [--gate G] [--tasks parity] [--seeds 1] [--steps N] [--hold H] [--stop S] [--window W] [--smoke] [--skip-done]
-    python -m looped.cli run-all  [--tasks parity] [--seeds 1] [--steps N] [--hold H] [--stop S] [--window W] [--smoke] [--skip-done]
+    python -m looped.cli run-gate [--gate G] [--tasks parity] [--seeds 1] [--steps N] [--hold H] [--stop S] [--progress P] [--window W] [--smoke] [--skip-done]
+    python -m looped.cli run-all  [--tasks parity] [--seeds 1] [--steps N] [--hold H] [--stop S] [--progress P] [--window W] [--smoke] [--skip-done]
     python -m looped.cli reproduce [--tasks parity] [--seeds 1] [--skip-done]
     python -m looped.cli env
 
@@ -18,6 +18,7 @@ import argparse
 import torch
 
 from looped import plots
+from looped.block import parse_window
 from looped.gates import available_gates
 from looped.run import results_root, run
 from looped.tasks import TASKS
@@ -55,7 +56,7 @@ def choose(what: str, options: list, default: str | None = None) -> list:
 
 
 def run_many(tasks: list, gates: list, n_seeds: int, steps, smoke: bool, skip_done: bool = False, hold=None,
-             stop=None, window=None) -> list:
+             stop=None, window=None, progress=None) -> list:
     """Every gate x every task x every seed, one after another. Returns the summary rows.
     With skip_done, a run whose folder already has a metrics.json is not repeated; this
     continues an interrupted sweep. With stop, the gate 'none' is left out when other gates
@@ -63,7 +64,7 @@ def run_many(tasks: list, gates: list, n_seeds: int, steps, smoke: bool, skip_do
     if stop and len(gates) > 1 and "none" in gates:
         print("--stop: leaving out the gate 'none', which has no gate to train")
         gates = [gate for gate in gates if gate != "none"]
-    root = results_root(smoke, steps, hold, stop, window)
+    root = results_root(smoke, steps, hold, stop, window, progress)
     total = len(tasks) * len(gates) * n_seeds
     print(f"{total} run(s): tasks {', '.join(tasks)} | gates {', '.join(gates)} | seeds 0..{n_seeds - 1}")
     for task in tasks:
@@ -73,7 +74,7 @@ def run_many(tasks: list, gates: list, n_seeds: int, steps, smoke: bool, skip_do
                 if skip_done and finished:
                     print(f"skip {task} / {gate} / seed {seed}: already finished", flush=True)
                     continue
-                run(task, gate, seed, steps, smoke, hold, stop, window)
+                run(task, gate, seed, steps, smoke, hold, stop, window, progress)
     return plots.plot_summary(root)
 
 
@@ -105,9 +106,14 @@ def main():
             command.add_argument("--stop", type=int, default=None,
                                  help="not in the paper: also train the gate to close after the task's own loop, "
                                       "running this many more loops")
-            command.add_argument("--window", type=int, default=None,
+            command.add_argument("--progress", type=int, default=None,
+                                 help="not in the paper: the progress loss (Bansal et al. 2022) in place of the "
+                                      "loss at the task's own loop; each example is read up to this many loops "
+                                      "after its own loop")
+            command.add_argument("--window", type=parse_window, default=None,
                                  help="not in the paper: attention reaches only the row itself and the "
-                                      "rows right before it, this many rows in all")
+                                      "rows right before it, this many rows in all; or learn / learn<W>: "
+                                      "each head learns its window, starting at W rows (default 2)")
             command.add_argument("--smoke", action="store_true")
         if name == "run-gate":
             command.add_argument("--gate", default=None, help="without it, a menu asks")
@@ -128,12 +134,12 @@ def main():
         else:
             chosen_tasks = choose("task", tasks, default=DEFAULT_TASK) if interactive else [DEFAULT_TASK]
         plots.print_summary(run_many(chosen_tasks, chosen_gates, args.seeds, args.steps, args.smoke, args.skip_done,
-                                     args.hold, args.stop, args.window))
+                                     args.hold, args.stop, args.window, args.progress))
 
     elif args.command == "run-all":
         chosen_tasks = parse_names(args.tasks or DEFAULT_TASK, tasks, "task")
         plots.print_summary(run_many(chosen_tasks, gates, args.seeds, args.steps, args.smoke, args.skip_done,
-                                     args.hold, args.stop, args.window))
+                                     args.hold, args.stop, args.window, args.progress))
 
     elif args.command == "reproduce":
         chosen_tasks = parse_names(args.tasks or DEFAULT_TASK, tasks, "task")

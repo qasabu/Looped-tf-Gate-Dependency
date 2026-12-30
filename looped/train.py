@@ -1,7 +1,8 @@
 """Training loop: curriculum, AdamW, cosine learning-rate decay, optional EMA.
 
-This follows the original train.py of Fan et al. step by step, with two optional additions
-that are off by default: hold_loops (see loss_at_own_loop) and stop_loops (see stop_loss).
+This follows the original train.py of Fan et al. step by step, with three optional additions
+that are off by default: hold_loops (see loss_at_own_loop), stop_loops (see stop_loss) and
+progress_loops (see progress_step).
 The training code never looks inside a gate: gates are part of the model. The stop loss
 only reads the gate values the model returns.
 """
@@ -57,6 +58,36 @@ def loss_at_own_loop(logits, batch, hold_loops: int = 0):
     return torch.stack(losses).mean()
 
 
+def progress_step(model, batch, progress_loops: int):
+    """The progress loss, after the "incremental progress training" of Bansal et al., "End-to-end
+    Algorithm Synthesis with Recurrent Networks" (NeurIPS 2022), for a looped transformer.
+
+    The model first runs a random number s of loops without gradient, from s = 0 up to the
+    largest loop count of the batch. Its state after these loops is a plain starting point: no
+    gradient reaches the loops that made it. Training continues from this state, and each
+    example is read once, at the loop
+        r_i = max(n_loops[i], s + 1) + u_i,   u_i drawn from 0 .. progress_loops,
+    never before its own loop, and at least one loop after the start. An example whose own loop
+    lies inside the s loops without gradient is read later than its own loop: it has to keep
+    its answer. So the model cannot learn to time its answer by the loop number, because the
+    gradient never sees the loops before s and the reading loop varies; it is asked instead to
+    reach the answer from wherever the loops have got to, and to stay there. Returns the loss
+    and the output of the loops with gradient."""
+    n_loops = batch.n_loops
+    s = int(torch.randint(0, int(n_loops.max()) + 1, ()).item())
+    h0 = None
+    if s > 0:
+        with torch.no_grad():
+            h0 = model(batch.x, n_loops=s).state.detach()
+    extra = torch.randint(0, progress_loops + 1, n_loops.shape, device=n_loops.device)
+    read = torch.clamp(n_loops, min=s + 1) + extra                      # loop counted from 1
+    output = model(batch.x, n_loops=int(read.max()) - s, h0=h0, first_loop=s)
+    examples = torch.arange(batch.x.shape[0], device=n_loops.device)
+    read_logits = output.logits[read - s - 1, examples]                  # (B, T, V)
+    keep = batch.mask == 1
+    return F.cross_entropy(read_logits[keep], batch.y[keep]), output
+
+
 def stop_loss(gate, batch):
     """Binary cross-entropy between the gate and its target on the mask positions. The target
     is open (1) in the loops up to the example's own loop n_loops[i] and closed (0) in every
@@ -76,6 +107,10 @@ def train(model, task, cfg: dict, run_dir, device):
     steps, interval, max_digits = cfg["steps"], cfg["curriculum_interval"], cfg["max_digits"]
     hold_loops = cfg.get("hold_loops", 0)  # 0 = the loss of Fan et al.
     stop_loops = cfg.get("stop_loops", 0)  # 0 = no stop loss
+    progress_loops = cfg.get("progress_loops", 0)  # 0 = no progress loss
+    if progress_loops and (hold_loops or stop_loops):
+        raise ValueError("progress_loops replaces the loss at the own loop and cannot be combined with "
+                         "hold_loops or stop_loops")
     extra_loops = max(hold_loops, stop_loops)
     decay_start = decay_start_step(interval, max_digits)
 
@@ -95,9 +130,12 @@ def train(model, task, cfg: dict, run_dir, device):
             batch = task.make_batch(cfg["batch_size"], 1, current_max).to(device)
             lr = optimizer.param_groups[0]["lr"]
 
-            # The original runs two more loops than needed; they get no gradient, so we skip them.
-            output = model(batch.x, n_loops=int(batch.n_loops.max()) + extra_loops)
-            loss = loss_at_own_loop(output.logits, batch, hold_loops)
+            if progress_loops:
+                loss, output = progress_step(model, batch, progress_loops)
+            else:
+                # The original runs two more loops than needed; they get no gradient, so we skip them.
+                output = model(batch.x, n_loops=int(batch.n_loops.max()) + extra_loops)
+                loss = loss_at_own_loop(output.logits, batch, hold_loops)
             if stop_loops:
                 if not output.gate.requires_grad:
                     raise ValueError("The stop loss trains a gate to close, and this model has no gate to train.")

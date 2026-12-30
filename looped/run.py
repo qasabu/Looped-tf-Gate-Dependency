@@ -31,7 +31,7 @@ WANDB_PROJECT = "looped-tf-gates"  # override with the environment variable WAND
 
 
 def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: int | None = None,
-                stop: int | None = None, window: int | None = None) -> dict:
+                stop: int | None = None, window: int | str | None = None, progress: int | None = None) -> dict:
     """Read configs/<task>.yaml and apply the command-line overrides."""
     config = yaml.safe_load((CONFIG_DIR / f"{task}.yaml").read_text())
     if steps is not None:
@@ -42,7 +42,11 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: 
     # to its own results folder.
     config["train"]["hold_loops"] = hold or 0
     config["train"]["stop_loops"] = stop or 0
-    if window:  # not in the paper either: attention reaches only the nearest rows (see block.py)
+    # Not in the paper either: the progress loss (see progress_step in train.py) in place of the
+    # loss at the task's own loop.
+    config["train"]["progress_loops"] = progress or 0
+    if window:  # not in the paper either: attention reaches only the nearest rows, or a learned
+        #         window with window "learn<W>" (see block.py)
         config["model"]["window"] = window
     if smoke:  # a quick end-to-end test of the code, not a result
         config["train"]["steps"] = 50
@@ -51,26 +55,29 @@ def load_config(task: str, steps: int | None = None, smoke: bool = False, hold: 
 
 
 def results_root(smoke: bool = False, steps: int | None = None, hold: int | None = None,
-                 stop: int | None = None, window: int | None = None) -> Path:
+                 stop: int | None = None, window: int | str | None = None, progress: int | None = None) -> Path:
     """The folder that holds the runs and their figures. Runs with --steps, --hold, --stop or
     --window have their own folder, so they never overwrite a run with the paper's training and
     never share compare.png with one."""
     if smoke:
         return Path("results_smoke")
-    settings = {"steps": steps, "hold": hold, "stop": stop, "window": window}
+    settings = {"steps": steps, "hold": hold, "stop": stop, "progress": progress, "window": window}
     variant = "_".join(f"{name}_{value}" for name, value in settings.items() if value)
     return Path("results") / variant if variant else Path("results")
 
 
 def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool = False,
-        hold: int | None = None, stop: int | None = None, window: int | None = None) -> dict:
+        hold: int | None = None, stop: int | None = None, window: int | str | None = None,
+        progress: int | None = None) -> dict:
     """Train and evaluate one model. Returns the content of metrics.json."""
     if stop and gate == "none":
         raise SystemExit("--stop trains a gate to close, and the gate 'none' has nothing to train. Choose another gate.")
-    config = load_config(task, steps, smoke, hold, stop, window)
+    if progress and (hold or stop):
+        raise SystemExit("--progress replaces the loss at the task's own loop; it cannot be combined with --hold or --stop.")
+    config = load_config(task, steps, smoke, hold, stop, window, progress)
     config["gate"], config["seed"] = gate, seed
 
-    root = results_root(smoke, steps, hold, stop, window)
+    root = results_root(smoke, steps, hold, stop, window, progress)
     run_dir = root / task / gate / f"seed{seed}"
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True)
@@ -90,6 +97,12 @@ def run(task: str, gate: str, seed: int, steps: int | None = None, smoke: bool =
 
     metrics = evaluate(model, task, config["eval"], config["train"]["max_digits"], device)
     metrics.update(task=task, gate=gate, seed=seed)
+    learned_window = model.stack.learned_window()
+    if learned_window is not None:  # window "learn<W>": the width and softness each head learned
+        metrics["learned_window"] = learned_window
+        for layer, heads in enumerate(learned_window):
+            print(f"layer {layer} learned window widths: " + " ".join(f"{w:.1f}" for w in heads["width"])
+                  + " | softness: " + " ".join(f"{s:.2f}" for s in heads["softness"]))
     (run_dir / "metrics.json").write_text(json.dumps(metrics))
     torch.save(model.state_dict(), run_dir / "model.pt")
 

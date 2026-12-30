@@ -20,8 +20,8 @@ Variables are optional; defaults are in brackets. `SEEDS` is the number of seeds
 |---|---|
 | `make setup [TORCH=auto]` | create `.venv` with the CUDA 13.0 or the CPU build of torch |
 | `make list-gates` | print the gates found in `looped/gates/` |
-| `make run-gate [GATE= TASK=parity SEEDS=1 STEPS= HOLD= STOP= WINDOW=]` | run one gate. Without `GATE`, a menu asks for the gate, and for the task unless `TASK` is set |
-| `make run-all [TASKS=parity SEEDS=1 STEPS= HOLD= STOP= WINDOW=]` | every gate x every chosen task x every seed |
+| `make run-gate [GATE= TASK=parity SEEDS=1 STEPS= HOLD= STOP= PROGRESS= WINDOW=]` | run one gate. Without `GATE`, a menu asks for the gate, and for the task unless `TASK` is set |
+| `make run-all [TASKS=parity SEEDS=1 STEPS= HOLD= STOP= PROGRESS= WINDOW=]` | every gate x every chosen task x every seed |
 | `make reproduce [TASKS=parity SEEDS=1]` | gate `none` with exactly the paper's settings, then a table of accuracy at the paper's test length |
 | `make plots` | rebuild all figures from `results/`, and from each folder of runs with `STEPS`, `HOLD`, `STOP` or `WINDOW` |
 | `make smoke` | every gate on parity for 50 steps on CPU, plus the block test. Under a minute |
@@ -34,7 +34,11 @@ Variables are optional; defaults are in brackets. `SEEDS` is the number of seeds
 
 `STOP` is our addition too. It trains the gate as a "finished" signal: the answer keeps the paper's loss at loop T(n), and a second term compares the gate with a target on the answer positions, open (1) in the loops up to T(n) and closed (0) in every loop after. A closed gate freezes the row, so the answer stays without a loss on it. With `STOP=S` every training step runs S more loops, so that the longest example also sees S closed loops. The loss is the answer loss plus the stop loss; `train_log.csv` has both parts as extra columns. `STOP` needs a gate: `make run-gate GATE=stop STOP=10`. With `run-all` the gate `none` is left out. These runs are written to `results/stop_<S>/`, or to `results/steps_<STEPS>_stop_<S>/` together with `STEPS`, and `make reproduce` never uses `STOP`.
 
+`PROGRESS` is our addition as well and replaces the paper's loss. It follows the "incremental progress training" of Bansal et al., "End-to-end Algorithm Synthesis with Recurrent Networks" (NeurIPS 2022, [arXiv 2202.05826](https://arxiv.org/abs/2202.05826)). In every training step the model first runs a random number s of loops without gradient, from 0 up to the largest T(n) of the batch. Training continues from the state these loops reached, and each example is read once, at the loop max(T(n), s + 1) + u, with u drawn from 0 .. P for `PROGRESS=P`: never before its own loop, and later than its own loop when that lies inside the loops without gradient. No gradient reaches the first s loops, and the reading loop varies, so the model cannot learn to time its answer by the loop number. It is asked to reach the answer from wherever the loops have got to, and to keep it. `PROGRESS` cannot be combined with `HOLD` or `STOP`. Example: `make run-gate GATE=none TASK=binary_sum PROGRESS=10 WINDOW=2`. These runs are written to `results/progress_<P>/`, or to a combination such as `results/steps_<STEPS>_progress_<P>_window_<W>/`, and `make reproduce` never uses `PROGRESS`. The code is `progress_step` in `looped/train.py`; it needs the model's optional starting state (`h0`, `first_loop` in `looped/model.py`), which leaves the loops themselves unchanged.
+
 `WINDOW` is our addition as well, and it changes the block, not the loss. In the paper's block a row reads all rows before it, so one loop can use the whole input. With `WINDOW=W` a row reads only itself and the W - 1 rows right before it (`WINDOW=2`: itself and one row before), so information moves at most W - 1 rows per loop and a longer input needs more loops. Rows before the start of the sequence are replaced by one learned vector, so that the first rows can tell that nothing comes before them. With `WINDOW=2` the last row can see all n bits of a parity input after exactly n loops. These runs are written to `results/window_<W>/`, or to a combination such as `results/steps_<STEPS>_hold_<H>_window_<W>/`, and `make reproduce` never uses `WINDOW`. The code is in `looped/block.py`.
+
+`WINDOW=learn` lets the model learn its window instead. Each head of each layer has two learned numbers: a width in rows (at least 1, the row itself included) and the softness of the window's edge. A row's attention score for a row d rows before it gets the term log sigmoid((width - 0.5 - d) / softness): about 0 inside the window, and lower by 1/softness for each row beyond it. A head can therefore end up with a hard window (small softness), a score that falls off with distance (large softness) or no limit (large width). One learned `empty` row stands just before the start of the sequence. The width starts at 2 and the softness at 0.25, so training starts close to `WINDOW=2`; `WINDOW=learn<W>` starts at W rows, for example `WINDOW=learn8`. Nothing in the loss pushes the window to be small or large. The learned widths and softnesses are printed at the end of the run and saved in `metrics.json` under `learned_window` (one entry per layer, one value per head). These runs are written to `results/window_learn2/` (or `window_learn<W>`).
 
 `run-gate`, `run-all` and `reproduce` also take `SKIP_DONE=1`: runs that already finished (their folder has a `metrics.json`) are not repeated. Use it to continue a sweep that was interrupted. Without it, a run is always done again and overwrites its folder, which is what you want after changing a gate's code.
 
@@ -98,8 +102,9 @@ results/summary.csv
 results/steps_<N>/            the same layout and figures, for runs shortened with STEPS=N
 results/hold_<H>/             the same, for runs trained with HOLD=H
 results/stop_<S>/             the same, for runs trained with STOP=S
+results/progress_<P>/         the same, for runs trained with PROGRESS=P
 results/window_<W>/           the same, for runs with the attention window WINDOW=W
-results/steps_<N>_hold_<H>/   the same, for runs with several of these (always in the order steps, hold, stop, window)
+results/steps_<N>_hold_<H>/   the same, for runs with several of these (always in the order steps, hold, stop, progress, window)
 ```
 
 A run with `STEPS`, `HOLD`, `STOP` or `WINDOW` never overwrites a run with the paper's training, and `compare.png` and the summary never mix runs that were trained differently. The title of `compare.png` names the setting, for example "(training: steps 30000, hold 10)". To keep a finished run safe from being overwritten at all, copy its folder to `baselines/`: git ignores that folder and no command writes to it.
